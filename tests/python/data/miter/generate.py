@@ -106,7 +106,7 @@ def main() -> None:
             "pred": [[float(v).hex() for v in np.atleast_1d(r)] for r in pred.reshape(len(Xt), -1)],
             "n_ctr_tables": est._model.n_ctr_tables,
         }
-        (HERE / f"{name}.json").write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n")
+        (HERE / f"{name}.json").write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
         print(name, task, "ctr tables", est._model.n_ctr_tables, "quantile features", est._model.n_quantile_features)
 
 

@@ -23,7 +23,7 @@ def _value(v):
 
 
 def _fixture(name: str):
-    doc = json.loads((DATA / f"{name}.json").read_text())
+    doc = json.loads((DATA / f"{name}.json").read_text(encoding="utf-8"))
     X = pd.DataFrame({c: [_value(v) for v in doc["rows"][c]] for c in doc["columns"]})
     for c in X.columns:
         X[c] = pd.Categorical(X[c]) if c in doc["categorical"] else X[c].astype(np.float64)
@@ -42,11 +42,13 @@ def test_dataframe_equals_miter(name):
     model = lignum.load(DATA / f"{name}.bin")
     assert model.source == "miter"
     np.testing.assert_array_equal(model.predict(X, raw_score=True), _squeeze(raw))
+    # Transformed outputs go through the platform's exp (sigmoid, softmax): the fixtures were
+    # written on macOS, and glibc's or MSVC's exp may differ by an ulp. On one machine lignum and
+    # miter share exp and agree bit for bit; miter's CI checks that on every platform
+    # (tests/python/test_lignum_parity.py there). Here: raw scores exact, transforms within 2 ulp.
     out = model.predict(X)
-    if doc["task"] == "binary":  # lignum gives P(class 1), miter's predict_proba both columns
-        np.testing.assert_array_equal(out, pred[:, 1])
-    else:
-        np.testing.assert_array_equal(out, _squeeze(pred))
+    expected = pred[:, 1] if doc["task"] == "binary" else _squeeze(pred)  # lignum: P(class 1) only
+    np.testing.assert_array_max_ulp(out, expected, maxulp=2)
 
 
 @pytest.mark.parametrize("name", CASES)
