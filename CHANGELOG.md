@@ -4,6 +4,36 @@ All notable changes to lignum (`pip install pylignum`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (before 1.0, minor versions may change the API).
 
+## [0.5.1] — 2026-11-29
+
+### Fixed
+
+- **miter models with categorical features now predict pandas DataFrames correctly.** Before,
+  `Model.predict(df)` gave the frame's own pandas category codes to the trees instead of miter's,
+  so predictions were silently wrong (up to 0.57 in probability on a test model), and models with
+  CTR splits rejected frames for lacking the hash columns. miter now stores its categories of
+  training in the model (`ir::Forest::categories`, saved in `.bin` as the 0.9 categories), and
+  `predict` encodes every input as `miter`'s own predict does: the code of the category in training,
+  OTHER for an unseen category, MISSING for a missing value, miter's text form of numbers (`3.0` is
+  `"3"`), and the 32-bit category hashes of the CTR tables. DataFrames (category or object columns),
+  numpy arrays, lists and Series give miter's predictions bit for bit on all three kernels.
+- **Arrow input of such models** (pyarrow tables and streams, polars) is encoded the same way in
+  C++, instead of giving dictionary codes to the trees: categorical columns as strings (utf8, large,
+  views), dictionaries of strings, numbers or booleans, integers, booleans and integral floats.
+  Numbers with a fraction in a categorical column raise `ValueError` (miter turns them into text with
+  Python, which C++ does not reproduce exactly); so do null rows of a record batch.
+- Models saved by an older miter (without categories) reject DataFrames, numpy object arrays and
+  lists with an error that explains it, and still take miter's codes as floats.
+
+### Added
+
+- `build_model` validates miter categories (miter source, text values, one list per categorical
+  column, at most 253 categories); the Python model has `n_ctr_tables`.
+- Tests on real miter models (`tests/python/test_miter.py`, fixtures written by miter with
+  `tests/python/data/miter/generate.py`), run on the binned, direct and compiled kernels, from
+  pandas, numpy, lists, pyarrow and polars. Two of the models seed the `.bin` fuzzer
+  (`tests/fuzz/make_corpus.py`), so it reaches miter's sections of format 0.10.
+
 ## [0.5.0] — 2026-11-27
 
 ### Added

@@ -2,6 +2,7 @@
 
 #include "binned.hpp"
 #include "builder.hpp"
+#include "categories.hpp"
 #include "ir.hpp"
 #include "validate.hpp"
 
@@ -175,6 +176,26 @@ namespace lignum {
             invalid("quantizer_knots must be empty or have n_features entries");
         }
 
+        std::shared_ptr<TrainingCategories> categories;
+        if (forest.categories) {
+            const TrainingCategories& c = *forest.categories;
+            if (forest.source != model_source::Miter) invalid("categories of training are only built for miter models");
+            if (c.by_position || c.unseen_is_missing) invalid("miter categories must not be by position or unseen-is-missing");
+            if (c.lists.empty() || c.lists.size() != c.features.size()) invalid("categories need one list per categorical feature");
+            std::vector<uint8_t> seen(forest.n_features, 0);
+            for (size_t k = 0; k < c.lists.size(); k++) {
+                if (c.features[k] >= forest.n_features || seen[c.features[k]]) invalid("categorical feature out of range or repeated");
+                seen[c.features[k]] = 1;
+                if (c.lists[k].size() > 253) invalid("too many categories for miter's 8-bit codes");
+                for (const CategoryValue& v : c.lists[k]) {
+                    if (v.kind != CategoryValue::Kind::Text) invalid("miter categories must be text");
+                }
+            }
+            categories = std::make_shared<TrainingCategories>(c);
+            categories->index.reset();
+            index_categories(*categories);
+        }
+
         ModelInfo info;
         info.base_scores = base_scores;
         info.tree_outputs = forest.tree_outputs;
@@ -219,6 +240,7 @@ namespace lignum {
         }
 
         Model model = Builder::build(temp, info, forest.source, forest.n_features);
+        model.categories = std::move(categories);
         validate_model(model);
         if (binned) model.binned = build_binned(model);
         return model;

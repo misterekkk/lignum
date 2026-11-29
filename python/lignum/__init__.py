@@ -21,7 +21,7 @@ import numpy as np
 from . import _core
 
 __all__ = ["Model", "load", "catboost_hash", "cache_dir", "clear_cache"]
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 
 
 def cache_dir() -> str:
@@ -59,6 +59,65 @@ def catboost_hash(category) -> int:
 # From this many rows, CatBoost models predict pandas frames through Arrow (parallel hashing and
 # binning); below, pyarrow's fixed cost per frame (~0.3-1 ms) is more than it saves.
 _ARROW_MIN_ROWS = 50_000
+
+
+_MITER_MISSING_HASH = float(0x9E3779B9)  # miter's hash of a missing category (kMissingCatHash)
+
+
+def _miter_categories(c_model, tc):
+    """(input columns, CTR hash columns?, feature -> list, list -> hash column offset, list -> {category: code})
+    of a miter model with categories of training, or None."""
+    if tc is None:
+        return None
+    if tc["by_position"] or tc["unseen_is_missing"] or len(tc["features"]) != len(tc["lists"]):
+        raise ValueError("This miter model's categories are malformed.")
+    hashed = c_model.n_ctr_tables > 0
+    n_input = c_model.n_features - (len(tc["lists"]) if hashed else 0)
+    where = {int(f): k for k, f in enumerate(tc["features"])}
+    if any(f >= n_input for f in where):
+        raise ValueError("This miter model's categories are malformed.")
+    order = sorted(where)  # miter appends one hash column per categorical feature, in feature order
+    sub = {where[f]: s for s, f in enumerate(order)}
+    index = [{str(v): i for i, v in enumerate(values)} for values in tc["lists"]]
+    return n_input, hashed, where, sub, index
+
+
+def _miter_text(value) -> str:
+    """miter's text form of a category: integral floats lose their '.0' (3.0 is "3")."""
+    if isinstance(value, (float, np.floating)) and float(value).is_integer():
+        return str(int(value))
+    return str(value)
+
+
+def _miter_factorize(values, is_pandas: bool):
+    """(distinct categories as miter's text, codes into them; -1 = missing), as miter factorizes a column."""
+    if is_pandas:
+        pd = sys.modules["pandas"]
+        if isinstance(values.dtype, pd.CategoricalDtype):
+            return ([_miter_text(v) for v in values.cat.categories.tolist()],
+                    np.asarray(values.cat.codes.to_numpy(), dtype=np.intp))
+        isna = pd.isna(values).to_numpy(dtype=bool)
+        raw = values.to_numpy()
+    else:
+        raw = np.asarray(values)
+        if np.issubdtype(raw.dtype, np.floating):
+            isna = np.isnan(raw)
+        else:
+            isna = np.array([v is None or (isinstance(v, float) and v != v) for v in raw], dtype=bool)
+    vocab: list[str] = []
+    seen: dict[str, int] = {}
+    codes = np.empty(len(raw), dtype=np.intp)
+    for i in range(len(raw)):
+        if isna[i]:
+            codes[i] = -1
+            continue
+        key = _miter_text(raw[i])
+        idx = seen.get(key)
+        if idx is None:
+            idx = seen[key] = len(vocab)
+            vocab.append(key)
+        codes[i] = idx
+    return vocab, codes
 
 
 def _arrow_table(frame):
@@ -117,9 +176,17 @@ class Model:
         )
         self._training_index: dict[int, Any] = {}  # list -> pandas Index of its categories, made on first use
         self._recode_cache: dict[tuple[int, int], tuple[Any, np.ndarray | None]] = {}
+        # miter models with categorical features: inputs are encoded as miter does (_miter_matrix).
+        self._miter = _c_model.source == "miter"
+        self._miter_cats = _miter_categories(_c_model, self._training_categories) if self._miter else None
+        # A miter model saved without its categories (lignum < 0.5.1) cannot encode categories itself.
+        self._miter_uncoded = (self._miter and self._miter_cats is None
+                               and (_c_model.has_categorical_splits or _c_model.n_ctr_tables > 0))
+        self._n_input_names = self._miter_cats[0] if self._miter_cats is not None else len(self._feature_names)
         # Only models that split on categories read pandas category columns as codes: the others
         # skip the check (~1-3 µs a call) and convert frames with numpy as before.
-        self._codes_from_frames = not _c_model.is_catboost and (self._training_categories is not None or _c_model.has_categorical_splits)
+        self._codes_from_frames = (not _c_model.is_catboost and not self._miter
+                                   and (self._training_categories is not None or _c_model.has_categorical_splits))
         self.validate_features = validate_features
 
     @property
@@ -138,12 +205,52 @@ class Model:
         if self._names_index is None:
             import pandas as pd
 
-            self._names_index = pd.Index(self._feature_names)
+            self._names_index = pd.Index(self._feature_names[:self._n_input_names])
         n = len(self._names_index)
         if not (columns if len(columns) == n else columns[:n]).equals(self._names_index):
+            if self._miter_cats is not None:  # the names of the hash columns are lignum's, not the user's
+                raise ValueError(f"The input's columns {list(columns[:n])} are not the model's feature names "
+                                 f"{list(self._names_index)}; select them with X[model.feature_names].")
             # Mismatch, or a LightGBM name with spaces (stored with '_'): C++ decides and explains.
             self._c_model.check_feature_names([str(c) for c in columns])
         self._checked_columns = columns
+
+    def _miter_matrix(self, X) -> np.ndarray:
+        """float64 matrix of any input for a miter model with categorical features, as miter's
+        predict sees it: numeric columns as numbers; a categorical column as the code of its
+        category in training (miter's text form of the value: 3.0 is "3"), OTHER (the number of
+        categories) for a category not seen in training, MISSING (that number + 1) for a missing
+        value; with CTR tables, the 32-bit hashes of the categories in the columns after the inputs."""
+        assert self._miter_cats is not None  # only called for miter models with categories
+        n_input, hashed, where, sub, index = self._miter_cats
+        is_frame = _is_pandas(X)
+        if is_frame and X.ndim == 1:  # a Series is one row
+            X = X.to_frame().T
+        if not is_frame:
+            X = np.asarray(X) if isinstance(X, np.ndarray) else np.asarray(X, dtype=object)
+            if X.ndim == 1:  # one row
+                X = X.reshape(1, -1)
+            if X.ndim != 2:
+                raise ValueError("Input must be 2-D (rows x features), or one row.")
+        n_rows, n_cols = X.shape
+        if n_cols < n_input:
+            raise ValueError(f"The input has {n_cols} columns but the model has {n_input} features.")
+        out = np.empty((n_rows, self.n_features), dtype=np.float64)
+        for j in range(n_input):
+            col = X.iloc[:, j] if is_frame else X[:, j]
+            k = where.get(j)
+            if k is None:
+                out[:, j] = (col.to_numpy(dtype=np.float64, na_value=np.nan) if is_frame
+                             else np.asarray(col, dtype=np.float64))
+                continue
+            vocab, codes = _miter_factorize(col, is_frame)
+            n_cats = len(index[k])
+            table = np.array([index[k].get(v, n_cats) for v in vocab] + [n_cats + 1], dtype=np.float64)
+            out[:, j] = table[codes]  # code -1 (missing) takes the trailing MISSING
+            if hashed:
+                hashes = _core._catboost_hashes(np.array(vocab, dtype=object)) if vocab else np.empty(0)
+                out[:, n_input + sub[k]] = np.append(hashes, _MITER_MISSING_HASH)[codes]
+        return out
 
     def _catboost_frame(self, X) -> np.ndarray:
         """float64 matrix of a pandas DataFrame, column by column: categorical columns as the
@@ -323,7 +430,12 @@ class Model:
             their categories had in training, as the library's `predict(df)` does (LightGBM: a
             category not seen in training is missing; XGBoost: `ValueError`). A 1-D
             array or a flat list is one row. CatBoost models predict pandas frames of 50,000 rows
-            or more through pyarrow when it is installed (faster, same results). CatBoost models with categorical features take their categories as strings or
+            or more through pyarrow when it is installed (faster, same results). miter models with
+            categorical features encode every input (DataFrame, numpy array, list, Series) as
+            miter's predict does and give its predictions bit for bit. Arrow input of such models
+            takes categorical columns as strings, integers, booleans or dictionaries of them
+            (numbers with a fraction raise ValueError: miter turns them into text with Python).
+            CatBoost models with categorical features take their categories as strings or
             integers: a pandas DataFrame, a numpy object array, or a list (one row) or list of
             rows; see `categorical_features` and `catboost_hash`.
         raw_score : bool, default=False
@@ -362,6 +474,22 @@ class Model:
         # array([0.45, 0.89])
         ```
         """
+        if self._miter_cats is not None:
+            validate = (self.validate_features if validate_features is None else validate_features) and bool(self._feature_names)
+            if not isinstance(X, np.ndarray) and not _is_pandas(X):
+                # Arrow (pyarrow, polars, ...): C++ encodes the categories as miter does (src/arrow.cpp).
+                if hasattr(X, "__arrow_c_array__"):
+                    schema, array = X.__arrow_c_array__()
+                    return self._c_model.predict_arrow(schema, array, raw_score, n_jobs, strategy, validate)
+                if hasattr(X, "__arrow_c_stream__"):
+                    return self._c_model.predict_arrow_stream(X.__arrow_c_stream__(), raw_score, n_jobs, strategy, validate)
+            if validate and _is_pandas(X) and X.ndim == 2:
+                self._check_columns(X.columns)
+            return self._c_model.predict(self._miter_matrix(X), raw_score, n_jobs, strategy)
+        if self._miter_uncoded and not (isinstance(X, np.ndarray) and X.dtype.kind == "f"):
+            raise ValueError("This miter model was saved without its categories (miter with lignum < 0.5.1), so lignum "
+                             "cannot encode categorical inputs; save it again with a newer miter, or pass miter's codes "
+                             "(and CTR hash columns) as a float matrix.")
         if isinstance(X, np.ndarray) and not self._categorical:
             if X.dtype == np.float64 and X.flags.c_contiguous:
                 if X.ndim == 2:

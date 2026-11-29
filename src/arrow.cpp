@@ -5,6 +5,7 @@
 #include "validate.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -246,10 +247,10 @@ namespace lignum {
         // CatBoost hashes integer categories as their decimal text.
         template <typename T>
         uint32_t integer_hash(T value) {
-            char text[32];
-            const auto [end, ec] = std::to_chars(text, text + sizeof(text), value);
+            std::array<char, 32> text{};  // any 64-bit integer fits
+            const auto [end, ec] = std::to_chars(text.data(), text.data() + text.size(), value);
             (void)ec;
-            return catboost_hash(std::string_view(text, static_cast<size_t>(end - text)));
+            return catboost_hash(std::string_view(text.data(), static_cast<size_t>(end - text.data())));
         }
 
         bool is_integer(Kind k) {
@@ -482,6 +483,131 @@ namespace lignum {
             }
         }
 
+        // ---- miter models with categories: miter's encoding ------------------------------------------
+        // A categorical column becomes the code of its category in training (OTHER = the number of
+        // categories for one not seen in training, MISSING = that + 1 for a missing value) and, with
+        // CTR tables, the 32-bit hash of miter's text form of the category (missing: 0x9e3779b9).
+        constexpr uint32_t kMiterMissingHash = 0x9e3779b9U;
+
+        template <typename T>
+        std::string decimal(T v) {
+            std::array<char, 32> text{};  // any 64-bit integer fits
+            const auto [end, ec] = std::to_chars(text.data(), text.data() + text.size(), v);
+            (void)ec;
+            return {text.data(), static_cast<size_t>(end - text.data())};
+        }
+
+        // miter's text form (Python's str of the value, integral floats without ".0") of element i of
+        // a numeric or boolean column; nullopt for a missing value. Floats with a fraction would need
+        // Python's repr, so they are rejected rather than risk another text.
+        std::optional<std::string> miter_text(const Column& c, int64_t i, const std::string& name) {
+            const int64_t k = c.offset + i;
+            if (c.kind == Kind::Null || !c.valid(k)) return std::nullopt;
+            switch (c.kind) {
+                case Kind::Bool:   return std::string(((static_cast<const uint8_t*>(c.data)[k >> 3] >> (k & 7)) & 1) ? "True" : "False");
+                case Kind::Int8:   return decimal(static_cast<int>(static_cast<const int8_t*>(c.data)[k]));
+                case Kind::UInt8:  return decimal(static_cast<unsigned>(static_cast<const uint8_t*>(c.data)[k]));
+                case Kind::Int16:  return decimal(static_cast<int>(static_cast<const int16_t*>(c.data)[k]));
+                case Kind::UInt16: return decimal(static_cast<unsigned>(static_cast<const uint16_t*>(c.data)[k]));
+                case Kind::Int32:  return decimal(static_cast<const int32_t*>(c.data)[k]);
+                case Kind::UInt32: return decimal(static_cast<const uint32_t*>(c.data)[k]);
+                case Kind::Int64:  return decimal(static_cast<const int64_t*>(c.data)[k]);
+                case Kind::UInt64: return decimal(static_cast<const uint64_t*>(c.data)[k]);
+                default: break;
+            }
+            const double v = c.value(i);  // float32 or float64
+            if (std::isnan(v)) return std::nullopt;
+            if (std::isinf(v)) return std::string(v > 0 ? "inf" : "-inf");
+            if (v != std::floor(v) || std::fabs(v) >= 9.2e18) {
+                throw std::invalid_argument("Categorical " + name + " holds the number " + std::to_string(v) + ", which miter would turn "
+                                            "into text with Python; pass this column as strings or through a pandas DataFrame.");
+            }
+            return decimal(static_cast<int64_t>(v));
+        }
+
+        // Codes (and hashes) of categorical column j of a miter model, for the rows of the batch.
+        void miter_encode(const TrainingCategories& tc, size_t list, const ArrowSchema& schema, const ArrowArray& array,
+                          int64_t batch_offset, int64_t n, size_t j, double* codes, double* hashes) {
+            const std::string name = column_name(schema, j);
+            const auto n_cats = static_cast<double>(tc.lists[list].size());
+            auto entry = [&](const std::optional<std::string>& text, double& code, double& hash) {
+                if (!text) {
+                    code = n_cats + 1.0;
+                    hash = static_cast<double>(kMiterMissingHash);
+                    return;
+                }
+                CategoryValue v;
+                v.text = *text;
+                const int32_t at = lookup(tc, list, v);
+                code = at >= 0 ? static_cast<double>(at) : n_cats;
+                hash = static_cast<double>(catboost_hash(*text));
+            };
+            auto put = [&](int64_t i, double code, double hash) {
+                codes[i] = code;
+                if (hashes) hashes[i] = hash;
+            };
+            if (schema.dictionary) {
+                if (!array.dictionary) throw std::invalid_argument("Missing Arrow dictionary in " + name + ".");
+                Column index;
+                if (!kind_of(schema.format, index.kind) || !is_integer(index.kind) || array.n_buffers < 2 || !array.buffers) {
+                    throw std::invalid_argument("Malformed Arrow dictionary column " + name + ".");
+                }
+                index.offset = batch_offset + array.offset;
+                index.validity = array.null_count == 0 ? nullptr : static_cast<const uint8_t*>(array.buffers[0]);
+                index.data = array.buffers[1];
+                if (!index.data && n > 0) throw std::invalid_argument("Missing data buffer in " + name + ".");
+                const ArrowArray& dict = *array.dictionary;
+                if (dict.offset < 0 || dict.length < 0) throw std::invalid_argument("Malformed Arrow dictionary in " + name + ".");
+                std::vector<double> dict_codes(static_cast<size_t>(dict.length)), dict_hashes(static_cast<size_t>(dict.length));
+                Strings strings;
+                if (strings_of(schema.dictionary->format, dict, 0, strings)) {
+                    for (int64_t k = 0; k < dict.length; k++) {
+                        entry(strings.valid(k) ? std::optional<std::string>(std::string(strings.at(k))) : std::nullopt,
+                              dict_codes[static_cast<size_t>(k)], dict_hashes[static_cast<size_t>(k)]);
+                    }
+                } else {
+                    Column values;
+                    if (!kind_of(schema.dictionary->format, values.kind) || dict.n_buffers < 2 || !dict.buffers) {
+                        throw std::invalid_argument("Unsupported dictionary values in " + name + "; expected strings, numbers or booleans.");
+                    }
+                    values.offset = dict.offset;
+                    if (values.kind != Kind::Null) {
+                        values.validity = dict.null_count == 0 ? nullptr : static_cast<const uint8_t*>(dict.buffers[0]);
+                        values.data = dict.buffers[1];
+                        if (!values.data && dict.length > 0) throw std::invalid_argument("Missing dictionary buffer in " + name + ".");
+                    }
+                    for (int64_t k = 0; k < dict.length; k++) {
+                        entry(miter_text(values, k, name), dict_codes[static_cast<size_t>(k)], dict_hashes[static_cast<size_t>(k)]);
+                    }
+                }
+                for (int64_t i = 0; i < n; i++) {
+                    if (!index.valid(index.offset + i)) {
+                        put(i, n_cats + 1.0, static_cast<double>(kMiterMissingHash));
+                        continue;
+                    }
+                    const double at = index.value(i);
+                    if (!(at >= 0 && at < static_cast<double>(dict.length))) throw std::invalid_argument("Dictionary index out of range in " + name + ".");
+                    put(i, dict_codes[static_cast<size_t>(at)], dict_hashes[static_cast<size_t>(at)]);
+                }
+                return;
+            }
+            Strings strings;
+            if (strings_of(schema.format, array, batch_offset, strings)) {
+                double code = 0, hash = 0;
+                for (int64_t i = 0; i < n; i++) {
+                    entry(strings.valid(i) ? std::optional<std::string>(std::string(strings.at(i))) : std::nullopt, code, hash);
+                    put(i, code, hash);
+                }
+                return;
+            }
+            const Column c = column(schema, array, batch_offset, j);
+            double code = 0, hash = 0;
+            for (int64_t i = 0; i < n; i++) {
+                entry(miter_text(c, i, name), code, hash);
+                put(i, code, hash);
+            }
+        }
+
         int threads_for(int n_jobs) {
         #ifdef _OPENMP
             const int max_threads = omp_get_max_threads();
@@ -518,14 +644,34 @@ namespace lignum {
             throw std::invalid_argument("Arrow input must be a record batch (struct array), got format '" +
                                         std::string(schema.format ? schema.format : "") + "'.");
         }
+        // miter models with categorical features: the input has n_input columns; with CTR tables the
+        // model reads one hash column per categorical feature after them (built here).
+        const bool miter_cats = model.categories && model.source == model_source::Miter;
+        size_t n_input = model.n_features;
+        if (miter_cats) {
+            const TrainingCategories& tc = *model.categories;
+            if (tc.by_position || tc.features.size() != tc.lists.size()) throw std::invalid_argument("Malformed miter categories.");
+            if (model.n_ctr_tables > 0) {
+                if (tc.lists.size() > n_input) throw std::invalid_argument("Malformed miter categories.");
+                n_input -= tc.lists.size();
+            }
+            for (uint32_t f : tc.features) {
+                if (f >= n_input) throw std::invalid_argument("Malformed miter categories.");
+            }
+        }
         if (validate_features && !model.feature_names.empty()) {
             auto name_of = [&](size_t j) {
                 const char* name = schema.children && schema.children[j] ? schema.children[j]->name : nullptr;
                 return name ? name : "";
             };
             const auto& expected = model.feature_names;
-            bool same = expected.size() <= static_cast<size_t>(std::max<int64_t>(schema.n_children, 0));
-            for (size_t j = 0; same && j < expected.size(); j++) same = expected[j] == name_of(j);
+            const size_t n_expected = miter_cats ? std::min(n_input, expected.size()) : expected.size();
+            bool same = n_expected <= static_cast<size_t>(std::max<int64_t>(schema.n_children, 0));
+            for (size_t j = 0; same && j < n_expected; j++) same = expected[j] == name_of(j);
+            if (!same && miter_cats) {
+                throw std::invalid_argument("The input's columns are not the model's feature names; select them with "
+                                            "X[model.feature_names] (in that order).");
+            }
             if (!same) {  // a mismatch, or LightGBM names with spaces: build the list to decide and explain
                 std::vector<std::string> names;
                 names.reserve(static_cast<size_t>(std::max<int64_t>(schema.n_children, 0)));
@@ -538,9 +684,9 @@ namespace lignum {
         }
         if (schema.n_children != batch.n_children) throw std::invalid_argument("Arrow schema and array disagree on the number of columns.");
         const size_t nf = model.n_features;
-        if (static_cast<size_t>(batch.n_children) < nf) {
+        if (static_cast<size_t>(batch.n_children) < n_input) {
             throw std::invalid_argument("Input has " + std::to_string(batch.n_children) + " columns, but the model requires at least " +
-                                        std::to_string(nf) + ".");
+                                        std::to_string(n_input) + ".");
         }
         if (batch.n_children > 0 && (!schema.children || !batch.children)) {
             throw std::invalid_argument("Malformed Arrow record batch: null children array.");
@@ -554,8 +700,39 @@ namespace lignum {
         if (model.oblivious) for (uint32_t c : model.oblivious->cat_columns) is_cat[c] = 1;
         std::vector<Column> columns(nf);
         std::vector<CatColumn> cats(nf);
+        std::vector<std::vector<double>> miter_buffers;  // owns the encoded columns of a miter model
+        std::vector<int32_t> miter_list(nf, -1);         // input column -> its list of categories
+        if (miter_cats) {
+            miter_buffers.reserve(2 * nf);
+            for (size_t k = 0; k < model.categories->features.size(); k++) miter_list[model.categories->features[k]] = static_cast<int32_t>(k);
+            if (batch.null_count != 0 && batch.n_buffers > 0 && batch.buffers && batch.buffers[0]) {
+                throw std::invalid_argument("miter models with categorical features do not take null rows of a record batch.");
+            }
+        }
         for (size_t j = 0; j < nf; j++) {
+            if (miter_cats && j >= n_input) continue;  // CTR hash columns: filled with their categorical columns
             if (!schema.children[j] || !batch.children[j]) throw std::invalid_argument("Missing Arrow column " + std::to_string(j) + ".");
+            if (miter_cats && miter_list[j] >= 0) {
+                const ArrowArray& col = *batch.children[j];
+                if (col.offset < 0 || col.length < 0 || batch.offset > col.length || n > col.length - batch.offset) {
+                    throw std::invalid_argument("Arrow " + column_name(*schema.children[j], j) + " is shorter than the batch.");
+                }
+                const auto k = static_cast<size_t>(miter_list[j]);
+                const bool hashed = model.n_ctr_tables > 0;
+                // Hash column of the k-th categorical feature, in feature order (to_lignum's layout).
+                size_t sub = 0;
+                for (uint32_t f : model.categories->features) sub += f < j;
+                double* code_data = miter_buffers.emplace_back(static_cast<size_t>(n)).data();
+                double* hashes = hashed ? miter_buffers.emplace_back(static_cast<size_t>(n)).data() : nullptr;
+                miter_encode(*model.categories, k, *schema.children[j], col, batch.offset, n, j, code_data, hashes);
+                columns[j].kind = Kind::Float64;
+                columns[j].data = code_data;
+                if (hashed) {
+                    columns[n_input + sub].kind = Kind::Float64;
+                    columns[n_input + sub].data = hashes;
+                }
+                continue;
+            }
             const ArrowArray& col = *batch.children[j];
             if (col.offset < 0 || col.length < 0 || batch.offset > col.length || n > col.length - batch.offset) {
                 throw std::invalid_argument("Arrow " + column_name(*schema.children[j], j) + " is shorter than the batch.");
@@ -565,7 +742,7 @@ namespace lignum {
         }
         // Categories of training: dictionary columns get the codes they had in training.
         std::vector<std::vector<double>> recode_tables;  // owns the tables the columns point to
-        if (model.categories && !model.oblivious) recode_dictionaries(*model.categories, schema, batch, nf, columns, recode_tables);
+        if (model.categories && !model.oblivious && !miter_cats) recode_dictionaries(*model.categories, schema, batch, nf, columns, recode_tables);
 
         // A null row of the batch itself: all its features are missing.
         Column rows;

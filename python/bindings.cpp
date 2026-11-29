@@ -258,6 +258,8 @@ NB_MODULE(_core, m) {
             return columns;
         }, "Input columns that hold categories (CatBoost models), in increasing order.")
         .def_prop_ro("is_catboost", [](const Model& self) { return self.oblivious != nullptr; })
+        .def_prop_ro("n_ctr_tables", [](const Model& self) { return self.n_ctr_tables; },
+                     "Number of native CTR tables (miter models; their category hash columns follow the inputs).")
         .def_prop_ro("has_categorical_splits", [](const Model& self) {
             if (self.oblivious || !self.has_special_trees) return false;
             for (size_t t = 0; t < self.n_offsets; t++) {

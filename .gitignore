@@ -138,3 +138,7 @@ HANDOFF.md
 
 # CatBoost training logs
 catboost_info/
+
+# miter fixtures of tests/python/test_miter.py (written by tests/python/data/miter/generate.py)
+!tests/python/data/miter/*.bin
+!tests/python/data/miter/*.json

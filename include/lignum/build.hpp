@@ -3,6 +3,7 @@
 #include <lignum/model.hpp>
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -54,6 +55,11 @@ namespace lignum {
             std::vector<std::vector<double>> quantizer_knots;  // optional per-feature quantile knots (2..257 doubles; empty = affine)
             std::vector<CtrTable> ctr_tables;                  // optional native online ordered CTR tables
             std::vector<std::string> feature_names;            // optional
+            // Optional categories of training (miter): `features` are the categorical input columns
+            // and list k holds the categories of features[k] as text, a category's position being
+            // its code. by_position and unseen_is_missing must be false. lignum.Model.predict uses
+            // them to encode DataFrames as miter does (ARCHITECTURE.md, "miter models").
+            std::shared_ptr<const TrainingCategories> categories;
             std::string objective;                             // the training library's name for it
             uint8_t source = model_source::Miter;
         };
