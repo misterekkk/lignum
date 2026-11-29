@@ -60,6 +60,13 @@ miter training library uses it directly (supports binary, regression, and multic
   level-wise symmetric (`depth <= 10`, `max_depth >= 2`), `detect_symmetric_forest` packs them into
   a `SymForest` evaluated branch-free level-by-level (including oblique, axis, categorical, and CTR
   splits, plus multiclass). All paths have matching compiled C codegen (`src/compiled.cpp`).
+- **Inputs of miter models with categorical features**: the kernels read miter's encoding: a
+  categorical column holds the category's code in training (0..K-1, OTHER = K, MISSING = K + 1), and
+  with CTR tables one more column per categorical feature, after the inputs and in feature order,
+  holds its 32-bit hash (low 32 bits of CityHash64 of miter's text form, `lignum.catboost_hash` of
+  the text; missing `0x9e3779b9`). `ir::Forest::categories` (miter's lists, saved as the 0.9
+  categories of training, `by_position` and `unseen_is_missing` false) lets the Python package
+  build that matrix from any input (`Model._miter_matrix`); the C++ API takes the encoded matrix.
 
 ## Kernel (src/model.cpp)
 

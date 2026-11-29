@@ -563,6 +563,12 @@ namespace lignum {
             if (is_cat[j]) cats[j] = cat_column(*schema.children[j], col, batch.offset, j);
             else           columns[j] = column(*schema.children[j], col, batch.offset, j);
         }
+        // miter models encode categories themselves (codes, OTHER, MISSING and CTR hash columns): the
+        // Python package does it for DataFrames; Arrow input would get dictionary codes instead.
+        if (model.categories && model.source == model_source::Miter) {
+            throw std::invalid_argument("miter models with categorical features do not take Arrow input; pass a pandas "
+                                        "DataFrame (lignum encodes its categories as miter does) or miter's codes as floats.");
+        }
         // Categories of training: dictionary columns get the codes they had in training.
         std::vector<std::vector<double>> recode_tables;  // owns the tables the columns point to
         if (model.categories && !model.oblivious) recode_dictionaries(*model.categories, schema, batch, nf, columns, recode_tables);

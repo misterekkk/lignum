@@ -19,6 +19,7 @@
 #include <fstream>
 #include <iterator>
 #include <limits>
+#include <memory>
 #include <random>
 #include <stdexcept>
 #include <string>
@@ -911,3 +912,74 @@ TEST(Oblique, SymmetricObliqueKernelMatchesKNodeAndCompiledBitwise) {
 }
 
 } // namespace
+
+namespace {
+
+lignum::CategoryValue text(const std::string& s) {
+    lignum::CategoryValue v;
+    v.kind = lignum::CategoryValue::Kind::Text;
+    v.text = s;
+    return v;
+}
+
+std::shared_ptr<lignum::TrainingCategories> miter_categories() {
+    auto c = std::make_shared<lignum::TrainingCategories>();
+    c->unseen_is_missing = false;  // miter: an unseen category is OTHER, not missing
+    c->features = {1, 3};
+    c->lists = {{text("red"), text("żółty")}, {}};  // a list may be empty (all CTR or all OTHER)
+    return c;
+}
+
+} // namespace
+
+TEST(Oblique, MiterCategoriesAreKeptAndSaved) {
+    auto f = random_forest(5);
+    f.categories = miter_categories();
+    const auto model = lignum::build_model(f, true);
+    ASSERT_NE(model.categories, nullptr);
+    EXPECT_EQ(model.categories->features, (std::vector<uint32_t>{1, 3}));
+    const auto path = (std::filesystem::temp_directory_path() / "lignum_miter_categories.bin").string();
+    model.save(path);
+    for (const bool binned : {true, false}) {
+        const auto loaded = lignum::load(path, "auto", binned);
+        ASSERT_NE(loaded.categories, nullptr);
+        EXPECT_FALSE(loaded.categories->by_position);
+        EXPECT_FALSE(loaded.categories->unseen_is_missing);
+        EXPECT_EQ(loaded.categories->features, model.categories->features);
+        ASSERT_EQ(loaded.categories->lists.size(), 2U);
+        ASSERT_EQ(loaded.categories->lists[0].size(), 2U);
+        EXPECT_EQ(loaded.categories->lists[0][1].text, "żółty");
+        EXPECT_TRUE(loaded.categories->lists[1].empty());
+    }
+    // Categories do not change predictions: the forest without them predicts the same.
+    auto plain = random_forest(5);
+    const auto without = lignum::build_model(plain, true);
+    constexpr size_t n = 257;
+    const std::vector<double> X = random_rows(n, 9);
+    std::vector<double> a(n), b(n);
+    model.predict_raw(X.data(), n, 6, a.data(), 1);
+    without.predict_raw(X.data(), n, 6, b.data(), 1);
+    for (size_t i = 0; i < n; i++) ASSERT_EQ(std::bit_cast<uint64_t>(a[i]), std::bit_cast<uint64_t>(b[i]));
+}
+
+TEST(Oblique, InvalidMiterCategoriesAreRejected) {
+    const auto base = random_forest(5);
+    auto check = [&](auto change, const char* what) {
+        auto f = base;
+        auto c = miter_categories();
+        change(f, *c);
+        f.categories = c;
+        EXPECT_THROW(lignum::build_model(f, true), std::invalid_argument) << what;
+    };
+    check([](lignum::ir::Forest& f, lignum::TrainingCategories&) { f.source = lignum::model_source::LightGBM; }, "not miter");
+    check([](lignum::ir::Forest&, lignum::TrainingCategories& c) { c.by_position = true; }, "by position");
+    check([](lignum::ir::Forest&, lignum::TrainingCategories& c) { c.unseen_is_missing = true; }, "unseen is missing");
+    check([](lignum::ir::Forest&, lignum::TrainingCategories& c) { c.features = {1}; }, "list without feature");
+    check([](lignum::ir::Forest&, lignum::TrainingCategories& c) { c.features = {1, 1}; }, "repeated feature");
+    check([](lignum::ir::Forest& f, lignum::TrainingCategories& c) { c.features = {1, f.n_features}; }, "feature out of range");
+    check([](lignum::ir::Forest&, lignum::TrainingCategories& c) { c.lists.clear(); c.features.clear(); }, "no lists");
+    check([](lignum::ir::Forest&, lignum::TrainingCategories& c) {
+        c.lists[0][0].kind = lignum::CategoryValue::Kind::Integer;
+    }, "not text");
+    check([](lignum::ir::Forest&, lignum::TrainingCategories& c) { c.lists[1].assign(254, text("x")); }, "too many");
+}
