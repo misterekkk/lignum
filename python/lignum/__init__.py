@@ -227,9 +227,6 @@ class Model:
         if is_frame and X.ndim == 1:  # a Series is one row
             X = X.to_frame().T
         if not is_frame:
-            if hasattr(X, "__arrow_c_array__") or hasattr(X, "__arrow_c_stream__"):
-                raise ValueError("miter models with categorical features do not take Arrow input; pass a pandas "
-                                 "DataFrame (e.g. table.to_pandas()).")
             X = np.asarray(X) if isinstance(X, np.ndarray) else np.asarray(X, dtype=object)
             if X.ndim == 1:  # one row
                 X = X.reshape(1, -1)
@@ -435,8 +432,10 @@ class Model:
             array or a flat list is one row. CatBoost models predict pandas frames of 50,000 rows
             or more through pyarrow when it is installed (faster, same results). miter models with
             categorical features encode every input (DataFrame, numpy array, list, Series) as
-            miter's predict does and give its predictions bit for bit; they do not take Arrow
-            input. CatBoost models with categorical features take their categories as strings or
+            miter's predict does and give its predictions bit for bit. Arrow input of such models
+            takes categorical columns as strings, integers, booleans or dictionaries of them
+            (numbers with a fraction raise ValueError: miter turns them into text with Python).
+            CatBoost models with categorical features take their categories as strings or
             integers: a pandas DataFrame, a numpy object array, or a list (one row) or list of
             rows; see `categorical_features` and `catboost_hash`.
         raw_score : bool, default=False
@@ -476,8 +475,15 @@ class Model:
         ```
         """
         if self._miter_cats is not None:
-            if (self.validate_features if validate_features is None else validate_features) and self._feature_names \
-                    and _is_pandas(X) and X.ndim == 2:
+            validate = (self.validate_features if validate_features is None else validate_features) and bool(self._feature_names)
+            if not isinstance(X, np.ndarray) and not _is_pandas(X):
+                # Arrow (pyarrow, polars, ...): C++ encodes the categories as miter does (src/arrow.cpp).
+                if hasattr(X, "__arrow_c_array__"):
+                    schema, array = X.__arrow_c_array__()
+                    return self._c_model.predict_arrow(schema, array, raw_score, n_jobs, strategy, validate)
+                if hasattr(X, "__arrow_c_stream__"):
+                    return self._c_model.predict_arrow_stream(X.__arrow_c_stream__(), raw_score, n_jobs, strategy, validate)
+            if validate and _is_pandas(X) and X.ndim == 2:
                 self._check_columns(X.columns)
             return self._c_model.predict(self._miter_matrix(X), raw_score, n_jobs, strategy)
         if self._miter_uncoded and not (isinstance(X, np.ndarray) and X.dtype.kind == "f"):

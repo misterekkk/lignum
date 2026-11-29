@@ -66,7 +66,10 @@ miter training library uses it directly (supports binary, regression, and multic
   holds its 32-bit hash (low 32 bits of CityHash64 of miter's text form, `lignum.catboost_hash` of
   the text; missing `0x9e3779b9`). `ir::Forest::categories` (miter's lists, saved as the 0.9
   categories of training, `by_position` and `unseen_is_missing` false) lets the Python package
-  build that matrix from any input (`Model._miter_matrix`); the C++ API takes the encoded matrix.
+  build that matrix from any input (`Model._miter_matrix`), and `predict_arrow` builds the code and
+  hash columns of a record batch in C++ (`miter_encode`, src/arrow.cpp; text as miter's: integers in
+  decimal, integral floats without ".0", True / False, inf / -inf; other floats rejected). The C++
+  matrix API takes the encoded matrix.
 
 ## Kernel (src/model.cpp)
 

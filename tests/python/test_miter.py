@@ -86,12 +86,47 @@ def test_feature_names_are_checked():
         model.predict(X[list(reversed(X.columns))])
 
 
-def test_arrow_input_is_rejected():
+@pytest.mark.parametrize("name", CASES)
+def test_arrow_equals_miter(name):
+    pa = pytest.importorskip("pyarrow")
+    _, X, raw, _ = _fixture(name)
+    model = lignum.load(DATA / f"{name}.bin")
+    expected = _squeeze(raw)
+    table = pa.Table.from_pandas(X, preserve_index=False)  # category columns: dictionaries of strings
+    np.testing.assert_array_equal(model.predict(table, raw_score=True), expected)
+    reader = pa.RecordBatchReader.from_batches(table.schema, table.to_batches(max_chunksize=37))
+    np.testing.assert_array_equal(model.predict(reader, raw_score=True), expected)
+    Y = X.copy()  # plain string columns, and the numeric-valued categorical column as integers
+    for c in Y.columns:
+        if isinstance(Y[c].dtype, pd.CategoricalDtype):
+            Y[c] = Y[c].astype(object)
+    Y["code"] = pd.array([None if np.isnan(v) else int(v) for v in X["code"]], dtype="Int64")
+    np.testing.assert_array_equal(model.predict(pa.Table.from_pandas(Y, preserve_index=False), raw_score=True), expected)
+    large = pa.table({c: (table[c].cast(pa.large_string()) if pa.types.is_dictionary(table[c].type) else table[c])
+                      for c in table.column_names})
+    np.testing.assert_array_equal(model.predict(large, raw_score=True), expected)
+
+
+def test_polars_equals_miter():
+    pl = pytest.importorskip("polars")
+    _, X, raw, _ = _fixture("multiclass_symmetric_ctr")
+    model = lignum.load(DATA / "multiclass_symmetric_ctr.bin")
+    np.testing.assert_array_equal(model.predict(pl.from_pandas(X), raw_score=True), raw)
+
+
+def test_arrow_categories_miter_cannot_name_are_rejected():
     pa = pytest.importorskip("pyarrow")
     _, X, _, _ = _fixture("binary_leafwise")
     model = lignum.load(DATA / "binary_leafwise.bin")
-    with pytest.raises(ValueError, match="Arrow"):
-        model.predict(pa.Table.from_pandas(X))
+    Y = X.copy()
+    Y.loc[0, "code"] = 2.5  # miter turns such a number into text with Python (str): no exact C++ match
+    with pytest.raises(ValueError, match="pandas DataFrame"):
+        model.predict(pa.Table.from_pandas(Y, preserve_index=False))
+    # The same frame through pandas is encoded as miter does.
+    model.predict(Y)
+    table = pa.Table.from_pandas(X, preserve_index=False)
+    with pytest.raises(ValueError, match="feature names"):
+        model.predict(table.select(list(reversed(table.column_names))))
 
 
 def test_save_keeps_the_categories(tmp_path):

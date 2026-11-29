@@ -4,7 +4,7 @@
 
 writes <out_dir>/{lightgbm,xgboost,catboost,lignum}/: LightGBM model.txt and dump_model() JSON,
 XGBoost JSON and UBJSON, CatBoost .cbm and JSON (numeric, categorical, missing values, zero as
-missing, multiclass, CTRs), and lignum's .bin of each. Needs lightgbm, xgboost, catboost, pandas
+missing, multiclass, CTRs), lignum's .bin of each, and two miter models. Needs lightgbm, xgboost, catboost, pandas
 and lignum (`pip install ".[test]"`). Models are small, so the fuzzer runs many inputs per second.
 """
 
@@ -87,6 +87,12 @@ def main(out: Path) -> None:
     for d in ("lightgbm", "xgboost", "catboost"):
         for path in sorted((out / d).iterdir()):
             lignum.load(str(path)).save(str(out / "lignum" / f"{d}_{path.stem}_{path.suffix[1:]}.bin"))
+    # miter models (written by miter, tests/python/data/miter): format 0.10's extension sections
+    # (oblique splits, quantizers and their knots, CTR tables, symmetric trees) and miter's
+    # categories of training. The two smaller ones, so inputs stay short.
+    miter_dir = Path(__file__).resolve().parents[1] / "python" / "data" / "miter"
+    for name in ("binary_leafwise", "regression_symmetric"):
+        (out / "lignum" / f"miter_{name}.bin").write_bytes((miter_dir / f"{name}.bin").read_bytes())
     for d in ("lightgbm", "xgboost", "catboost", "lignum"):
         print(d, len(list((out / d).iterdir())), "files")
 
