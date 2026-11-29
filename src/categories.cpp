@@ -1,7 +1,9 @@
 #include "categories.hpp"
 
 #include <cmath>
+#include <functional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -9,10 +11,20 @@ namespace lignum {
 
     namespace {
 
+        struct TransparentStringHash {
+            using is_transparent = void;
+            size_t operator()(std::string_view sv) const noexcept {
+                return std::hash<std::string_view>{}(sv);
+            }
+            size_t operator()(const std::string& s) const noexcept {
+                return std::hash<std::string_view>{}(s);
+            }
+        };
+
         // One list's categories by kind. Integers are also found by value among numbers and the
         // other way round (pandas: 1 == 1.0); the first position wins for repeated values.
         struct ListIndex {
-            std::unordered_map<std::string, int32_t> text;
+            std::unordered_map<std::string, int32_t, TransparentStringHash, std::equal_to<>> text;
             std::unordered_map<int64_t, int32_t> integer;
             std::unordered_map<double, int32_t> number;
             int32_t boolean[2] = {-1, -1};
@@ -88,6 +100,12 @@ namespace lignum {
                 return li.boolean[value.integer != 0];
         }
         return -1;
+    }
+
+    int32_t lookup_text(const TrainingCategories& c, size_t list, std::string_view text) {
+        const ListIndex& li = static_cast<const Index*>(c.index.get())->lists[list];
+        const auto it = li.text.find(text);
+        return it == li.text.end() ? -1 : it->second;
     }
 
 } // namespace lignum

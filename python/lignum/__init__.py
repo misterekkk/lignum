@@ -94,30 +94,62 @@ def _miter_factorize(values, is_pandas: bool):
     if is_pandas:
         pd = sys.modules["pandas"]
         if isinstance(values.dtype, pd.CategoricalDtype):
-            return ([_miter_text(v) for v in values.cat.categories.tolist()],
-                    np.asarray(values.cat.codes.to_numpy(), dtype=np.intp))
-        isna = pd.isna(values).to_numpy(dtype=bool)
-        raw = values.to_numpy()
+            raw_cats = values.cat.categories.tolist()
+            raw_codes = np.asarray(values.cat.codes.to_numpy(), dtype=np.intp)
+        else:
+            raw_codes, uniques = pd.factorize(values, sort=False, use_na_sentinel=True)
+            raw_cats = uniques.tolist()
+            raw_codes = np.asarray(raw_codes, dtype=np.intp)
     else:
         raw = np.asarray(values)
+        if raw.size == 0:
+            return [], np.empty(0, dtype=np.intp)
         if np.issubdtype(raw.dtype, np.floating):
             isna = np.isnan(raw)
+            valid = raw[~isna]
+            uniques, inv = np.unique(valid, return_inverse=True)
+            raw_cats = uniques.tolist()
+            raw_codes = np.full(len(raw), -1, dtype=np.intp)
+            raw_codes[~isna] = inv
+        elif np.issubdtype(raw.dtype, np.integer) or raw.dtype.kind in "bUS":
+            uniques, inv = np.unique(raw, return_inverse=True)
+            raw_cats = uniques.tolist()
+            raw_codes = np.asarray(inv, dtype=np.intp)
         else:
-            isna = np.array([v is None or (isinstance(v, float) and v != v) for v in raw], dtype=bool)
-    vocab: list[str] = []
-    seen: dict[str, int] = {}
-    codes = np.empty(len(raw), dtype=np.intp)
-    for i in range(len(raw)):
-        if isna[i]:
-            codes[i] = -1
-            continue
-        key = _miter_text(raw[i])
+            vocab: list[str] = []
+            seen: dict[str, int] = {}
+            codes = np.empty(len(raw), dtype=np.intp)
+            for i, v in enumerate(raw):
+                if v is None or (isinstance(v, (float, np.floating)) and v != v):
+                    codes[i] = -1
+                    continue
+                key = _miter_text(v)
+                idx = seen.get(key)
+                if idx is None:
+                    idx = seen[key] = len(vocab)
+                    vocab.append(key)
+                codes[i] = idx
+            return vocab, codes
+
+    # Canonicalize distinct values (only O(K) where K = cardinality, never O(N))
+    # and collapse any duplicates after _miter_text (e.g. 3 and 3.0 -> "3").
+    vocab = []
+    seen = {}
+    remap = np.empty(len(raw_cats) + 1, dtype=np.intp)
+    need_remap = False
+    for k, v in enumerate(raw_cats):
+        key = _miter_text(v)
         idx = seen.get(key)
         if idx is None:
             idx = seen[key] = len(vocab)
             vocab.append(key)
-        codes[i] = idx
-    return vocab, codes
+        if idx != k:
+            need_remap = True
+        remap[k] = idx
+    remap[-1] = -1
+    if need_remap:
+        raw_codes = remap[raw_codes]
+    return vocab, raw_codes
 
 
 def _arrow_table(frame):

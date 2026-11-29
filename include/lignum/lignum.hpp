@@ -1,6 +1,7 @@
 #pragma once
 
 #include <lignum/arrow.h>
+#include <lignum/columns.hpp>
 #include <lignum/model.hpp>
 
 #include <cstdint>
