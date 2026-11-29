@@ -5,6 +5,7 @@
 #include "validate.hpp"
 
 #include <algorithm>
+#include <array>
 #include <charconv>
 #include <cmath>
 #include <cstring>
@@ -246,10 +247,10 @@ namespace lignum {
         // CatBoost hashes integer categories as their decimal text.
         template <typename T>
         uint32_t integer_hash(T value) {
-            char text[32];
-            const auto [end, ec] = std::to_chars(text, text + sizeof(text), value);
+            std::array<char, 32> text{};  // any 64-bit integer fits
+            const auto [end, ec] = std::to_chars(text.data(), text.data() + text.size(), value);
             (void)ec;
-            return catboost_hash(std::string_view(text, static_cast<size_t>(end - text)));
+            return catboost_hash(std::string_view(text.data(), static_cast<size_t>(end - text.data())));
         }
 
         bool is_integer(Kind k) {
@@ -490,10 +491,10 @@ namespace lignum {
 
         template <typename T>
         std::string decimal(T v) {
-            char text[32];
-            const auto [end, ec] = std::to_chars(text, text + sizeof(text), v);
+            std::array<char, 32> text{};  // any 64-bit integer fits
+            const auto [end, ec] = std::to_chars(text.data(), text.data() + text.size(), v);
             (void)ec;
-            return {text, static_cast<size_t>(end - text)};
+            return {text.data(), static_cast<size_t>(end - text.data())};
         }
 
         // miter's text form (Python's str of the value, integral floats without ".0") of element i of
