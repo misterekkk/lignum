@@ -21,7 +21,7 @@ import numpy as np
 from . import _core
 
 __all__ = ["Model", "load", "catboost_hash", "cache_dir", "clear_cache"]
-__version__ = "0.5.1"
+__version__ = "0.5.2"
 
 
 def cache_dir() -> str:
@@ -89,21 +89,8 @@ def _miter_text(value) -> str:
     return str(value)
 
 
-def _miter_factorize(values, is_pandas: bool):
-    """(distinct categories as miter's text, codes into them; -1 = missing), as miter factorizes a column."""
-    if is_pandas:
-        pd = sys.modules["pandas"]
-        if isinstance(values.dtype, pd.CategoricalDtype):
-            return ([_miter_text(v) for v in values.cat.categories.tolist()],
-                    np.asarray(values.cat.codes.to_numpy(), dtype=np.intp))
-        isna = pd.isna(values).to_numpy(dtype=bool)
-        raw = values.to_numpy()
-    else:
-        raw = np.asarray(values)
-        if np.issubdtype(raw.dtype, np.floating):
-            isna = np.isnan(raw)
-        else:
-            isna = np.array([v is None or (isinstance(v, float) and v != v) for v in raw], dtype=bool)
+def _object_factorize(raw, isna):
+    """Row by row, for object columns: each value's own text (True stays "True", 1 is "1")."""
     vocab: list[str] = []
     seen: dict[str, int] = {}
     codes = np.empty(len(raw), dtype=np.intp)
@@ -118,6 +105,65 @@ def _miter_factorize(values, is_pandas: bool):
             vocab.append(key)
         codes[i] = idx
     return vocab, codes
+
+
+def _by_distinct_value(dtype) -> bool:
+    """Whether a column of this dtype can be turned into text once per distinct value, with the
+    text of each row: integers, booleans, strings and float64. Not float32/float16 (a Python float
+    prints more digits than numpy's float32), object columns (True == 1 == 1.0 for hashing, while
+    miter keeps "True" apart from "1") nor dates (a Timestamp prints differently from datetime64)."""
+    kind = getattr(dtype, "kind", "O")
+    return kind in "iubUS" or (kind == "f" and getattr(dtype, "itemsize", 0) == 8)
+
+
+def _miter_factorize(values, is_pandas: bool):
+    """(distinct categories as miter's text, codes into them; -1 = missing), as miter factorizes a column."""
+    if is_pandas:
+        pd = sys.modules["pandas"]
+        if isinstance(values.dtype, pd.CategoricalDtype):
+            raw_cats = values.cat.categories.tolist()
+            raw_codes = np.asarray(values.cat.codes.to_numpy(), dtype=np.intp)
+        elif _by_distinct_value(values.dtype) or isinstance(values.dtype, pd.StringDtype):
+            raw_codes, uniques = pd.factorize(values, sort=False, use_na_sentinel=True)
+            raw_cats = uniques.tolist()
+            raw_codes = np.asarray(raw_codes, dtype=np.intp)
+        else:
+            return _object_factorize(values.to_numpy(), pd.isna(values).to_numpy(dtype=bool))
+    else:
+        raw = np.asarray(values)
+        if raw.size == 0:
+            return [], np.empty(0, dtype=np.intp)
+        if np.issubdtype(raw.dtype, np.floating):
+            isna = np.isnan(raw)
+        else:
+            isna = np.array([v is None or (isinstance(v, float) and v != v) for v in raw], dtype=bool)
+        if not _by_distinct_value(raw.dtype):
+            return _object_factorize(raw, isna)
+        valid = ~isna
+        uniques, inv = np.unique(raw[valid], return_inverse=True)
+        raw_cats = uniques.tolist()
+        raw_codes = np.full(len(raw), -1, dtype=np.intp)
+        raw_codes[valid] = inv
+
+    # Canonicalize distinct values (only O(K) where K = cardinality, never O(N))
+    # and collapse any duplicates after _miter_text (e.g. 3 and 3.0 -> "3").
+    vocab: list[str] = []
+    seen: dict[str, int] = {}
+    remap = np.empty(len(raw_cats) + 1, dtype=np.intp)
+    need_remap = False
+    for k, v in enumerate(raw_cats):
+        key = _miter_text(v)
+        idx = seen.get(key)
+        if idx is None:
+            idx = seen[key] = len(vocab)
+            vocab.append(key)
+        if idx != k:
+            need_remap = True
+        remap[k] = idx
+    remap[-1] = -1
+    if need_remap:
+        raw_codes = remap[raw_codes]
+    return vocab, raw_codes
 
 
 def _arrow_table(frame):

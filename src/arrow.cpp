@@ -530,17 +530,18 @@ namespace lignum {
                           int64_t batch_offset, int64_t n, size_t j, double* codes, double* hashes) {
             const std::string name = column_name(schema, j);
             const auto n_cats = static_cast<double>(tc.lists[list].size());
-            auto entry = [&](const std::optional<std::string>& text, double& code, double& hash) {
+            auto entry_sv = [&](std::optional<std::string_view> text, double& code, double& hash) {
                 if (!text) {
                     code = n_cats + 1.0;
                     hash = static_cast<double>(kMiterMissingHash);
                     return;
                 }
-                CategoryValue v;
-                v.text = *text;
-                const int32_t at = lookup(tc, list, v);
+                const int32_t at = lookup_text(tc, list, *text);
                 code = at >= 0 ? static_cast<double>(at) : n_cats;
                 hash = static_cast<double>(catboost_hash(*text));
+            };
+            auto entry = [&](const std::optional<std::string>& text, double& code, double& hash) {
+                entry_sv(text ? std::optional<std::string_view>(*text) : std::nullopt, code, hash);
             };
             auto put = [&](int64_t i, double code, double hash) {
                 codes[i] = code;
@@ -562,8 +563,8 @@ namespace lignum {
                 Strings strings;
                 if (strings_of(schema.dictionary->format, dict, 0, strings)) {
                     for (int64_t k = 0; k < dict.length; k++) {
-                        entry(strings.valid(k) ? std::optional<std::string>(std::string(strings.at(k))) : std::nullopt,
-                              dict_codes[static_cast<size_t>(k)], dict_hashes[static_cast<size_t>(k)]);
+                        entry_sv(strings.valid(k) ? std::optional<std::string_view>(strings.at(k)) : std::nullopt,
+                                 dict_codes[static_cast<size_t>(k)], dict_hashes[static_cast<size_t>(k)]);
                     }
                 } else {
                     Column values;
@@ -595,7 +596,7 @@ namespace lignum {
             if (strings_of(schema.format, array, batch_offset, strings)) {
                 double code = 0, hash = 0;
                 for (int64_t i = 0; i < n; i++) {
-                    entry(strings.valid(i) ? std::optional<std::string>(std::string(strings.at(i))) : std::nullopt, code, hash);
+                    entry_sv(strings.valid(i) ? std::optional<std::string_view>(strings.at(i)) : std::nullopt, code, hash);
                     put(i, code, hash);
                 }
                 return;

@@ -16,6 +16,7 @@
 #include <lignum/model.hpp>
 
 #include <cstdint>
+#include <string_view>
 
 namespace lignum {
 
@@ -25,5 +26,8 @@ namespace lignum {
     // Position of `value` in list `list` of c (its code in training), or -1. Equality as pandas
     // compares categories: 1 equals 1.0, text never equals a number, booleans only booleans.
     int32_t lookup(const TrainingCategories& c, size_t list, const CategoryValue& value);
+
+    // Zero-allocation text category lookup for list `list` of c, or -1 if absent.
+    int32_t lookup_text(const TrainingCategories& c, size_t list, std::string_view text);
 
 } // namespace lignum

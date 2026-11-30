@@ -139,3 +139,62 @@ def test_save_keeps_the_categories(tmp_path):
     again = lignum.load(path)
     assert again._c_model.training_categories == model._c_model.training_categories
     np.testing.assert_array_equal(again.predict(X, raw_score=True), raw)
+
+
+def _reference_factorize(values, is_pandas):
+    """miter's factorization row by row (as before lignum 0.5.2): the text of each row."""
+    import pandas as pd
+
+    from lignum import _miter_text
+
+    if is_pandas and isinstance(values.dtype, pd.CategoricalDtype):
+        cats = [_miter_text(v) for v in values.cat.categories.tolist()]
+        return [None if c < 0 else cats[c] for c in values.cat.codes.to_numpy()]
+    if is_pandas:
+        isna, raw = pd.isna(values).to_numpy(dtype=bool), values.to_numpy()
+    else:
+        raw = np.asarray(values)
+        if np.issubdtype(raw.dtype, np.floating):
+            isna = np.isnan(raw)
+        else:
+            isna = np.array([v is None or (isinstance(v, float) and v != v) for v in raw], dtype=bool)
+    return [None if isna[i] else _miter_text(raw[i]) for i in range(len(raw))]
+
+
+@pytest.mark.parametrize("case", [
+    "float", "float32", "float_nan", "int", "bool", "str", "bytes", "object_mixed", "object_bool_int",
+    "nullable_int", "nullable_float32", "nullable_bool", "string_dtype", "datetime", "categorical", "empty"])
+@pytest.mark.parametrize("is_pandas", [True, False])
+def test_miter_factorize_matches_row_by_row_text(case, is_pandas):
+    import pandas as pd
+
+    from lignum import _miter_factorize
+
+    data = {
+        "float": [3.0, 1.5, -0.0, 0.0, 3.0, 1e20],
+        "float32": np.array([0.1, 3.0, 0.1, 2.5], dtype=np.float32),
+        "float_nan": [1.0, np.nan, 2.5, np.nan],
+        "int": np.array([3, 1, 3, -7], dtype=np.int64),
+        "bool": np.array([True, False, True]),
+        "str": np.array(["b", "a", "b", "ż"]),
+        "bytes": np.array([b"x", b"y", b"x"]),
+        "object_mixed": np.array([3, 3.0, "3", None, float("nan"), "a", 2.5], dtype=object),
+        "object_bool_int": np.array([True, 1, 1.0, "1", False, 0], dtype=object),
+        "nullable_int": pd.array([1, None, 3, 1], dtype="Int64"),
+        "nullable_float32": pd.array([0.1, None, 3.0], dtype="Float32"),
+        "nullable_bool": pd.array([True, None, False], dtype="boolean"),
+        "string_dtype": pd.array(["x", None, "y", "x"], dtype="string"),
+        "datetime": pd.to_datetime(["2020-01-01", "2021-05-06", "2020-01-01"]).to_numpy(),
+        "categorical": pd.Categorical(["q", "p", None, "q"]),
+        "empty": np.array([], dtype=float),
+    }[case]
+    if is_pandas:
+        values = pd.Series(data)
+    elif case in ("nullable_int", "nullable_float32", "nullable_bool", "string_dtype", "categorical"):
+        pytest.skip("pandas-only type")
+    else:
+        values = np.asarray(data)
+    vocab, codes = _miter_factorize(values, is_pandas)
+    got = [None if c < 0 else vocab[c] for c in codes]
+    assert got == _reference_factorize(values, is_pandas)
+    assert len(set(vocab)) == len(vocab)
