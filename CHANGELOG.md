@@ -18,11 +18,12 @@ All notable changes to lignum (`pip install pylignum`). The format follows
 
 - **Faster encoding of miter categories:**
   - Arrow strings are looked up in the category index without a copy per value (`std::string_view`).
-  - In Python, numeric, boolean and string columns (pandas or numpy) are turned into miter's text
-    once per distinct value instead of once per row.
-  - Object and date columns still go row by row, since grouping them by pandas' hashing would merge
-    `True` with `1` and turn dates into a different text from miter's. A new test checks the
-    encoding against the row-by-row text for 14 kinds of column.
+  - In Python, integer, boolean, string and float64 columns (pandas or numpy) are turned into
+    miter's text once per distinct value instead of once per row.
+  - Object, date and float32 columns still go row by row: grouping them by value would merge `True`
+    with `1` (pandas' hashing), print dates differently from miter, or print float32 values with a
+    Python float's digits (`0.10000000149011612` instead of `0.1`). A new test checks the encoding
+    against the row-by-row text for 16 kinds of column.
   Predictions are unchanged.
 
 ## [0.5.1] — 2026-11-29

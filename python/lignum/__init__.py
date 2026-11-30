@@ -107,6 +107,15 @@ def _object_factorize(raw, isna):
     return vocab, codes
 
 
+def _by_distinct_value(dtype) -> bool:
+    """Whether a column of this dtype can be turned into text once per distinct value, with the
+    text of each row: integers, booleans, strings and float64. Not float32/float16 (a Python float
+    prints more digits than numpy's float32), object columns (True == 1 == 1.0 for hashing, while
+    miter keeps "True" apart from "1") nor dates (a Timestamp prints differently from datetime64)."""
+    kind = getattr(dtype, "kind", "O")
+    return kind in "iubUS" or (kind == "f" and getattr(dtype, "itemsize", 0) == 8)
+
+
 def _miter_factorize(values, is_pandas: bool):
     """(distinct categories as miter's text, codes into them; -1 = missing), as miter factorizes a column."""
     if is_pandas:
@@ -114,11 +123,7 @@ def _miter_factorize(values, is_pandas: bool):
         if isinstance(values.dtype, pd.CategoricalDtype):
             raw_cats = values.cat.categories.tolist()
             raw_codes = np.asarray(values.cat.codes.to_numpy(), dtype=np.intp)
-        elif pd.api.types.is_numeric_dtype(values.dtype) or isinstance(values.dtype, pd.StringDtype):
-            # Numbers, booleans and strings: pandas' hashing groups exactly the values miter's text
-            # groups, and the distinct values give the same text. Not object columns (True == 1 ==
-            # 1.0 for hashing, while miter keeps "True" apart from "1") nor dates (a Timestamp's
-            # text is not numpy's datetime64 text, which miter reads).
+        elif _by_distinct_value(values.dtype) or isinstance(values.dtype, pd.StringDtype):
             raw_codes, uniques = pd.factorize(values, sort=False, use_na_sentinel=True)
             raw_cats = uniques.tolist()
             raw_codes = np.asarray(raw_codes, dtype=np.intp)
@@ -130,18 +135,15 @@ def _miter_factorize(values, is_pandas: bool):
             return [], np.empty(0, dtype=np.intp)
         if np.issubdtype(raw.dtype, np.floating):
             isna = np.isnan(raw)
-            valid = raw[~isna]
-            uniques, inv = np.unique(valid, return_inverse=True)
-            raw_cats = uniques.tolist()
-            raw_codes = np.full(len(raw), -1, dtype=np.intp)
-            raw_codes[~isna] = inv
-        elif np.issubdtype(raw.dtype, np.integer) or raw.dtype.kind in "bUS":
-            uniques, inv = np.unique(raw, return_inverse=True)
-            raw_cats = uniques.tolist()
-            raw_codes = np.asarray(inv, dtype=np.intp)
         else:
-            isna = np.array([v is None or (isinstance(v, (float, np.floating)) and v != v) for v in raw], dtype=bool)
+            isna = np.array([v is None or (isinstance(v, float) and v != v) for v in raw], dtype=bool)
+        if not _by_distinct_value(raw.dtype):
             return _object_factorize(raw, isna)
+        valid = ~isna
+        uniques, inv = np.unique(raw[valid], return_inverse=True)
+        raw_cats = uniques.tolist()
+        raw_codes = np.full(len(raw), -1, dtype=np.intp)
+        raw_codes[valid] = inv
 
     # Canonicalize distinct values (only O(K) where K = cardinality, never O(N))
     # and collapse any duplicates after _miter_text (e.g. 3 and 3.0 -> "3").
