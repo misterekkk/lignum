@@ -58,3 +58,9 @@ Services that hold Arrow data in C, C++, Rust or Go pass it through the Arrow C 
 without Python: `LignumModelPredictArrow` in the [C API](../c-api/), or `lignum::predict_arrow` and
 `lignum::predict_arrow_stream` in C++. The structures are in `include/lignum/arrow.h`, copied from
 the Arrow specification; libarrow is not needed.
+
+Columnar data in another layout (DataFrame columns, a custom store) goes through
+`lignum::predict_columns` (`include/lignum/columns.hpp`): implement `lignum::ColumnSource::read`,
+which hands over a range of rows of one column as doubles, and the binned kernel bins column by
+column without building a row-major matrix. `read` is called from several threads at once.
+Predictions equal those of the same data as a float64 matrix.

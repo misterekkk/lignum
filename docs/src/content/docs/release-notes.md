@@ -8,6 +8,27 @@ description: What changed in each lignum version.
 Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change the API. Install a specific version with `pip install pylignum==<version>`.
 
+## [0.5.2] — 2026-11-30
+
+### Added
+
+- **`lignum::predict_columns` and `lignum::ColumnSource` are public** (`include/lignum/columns.hpp`,
+  also through `lignum/lignum.hpp`): columnar input for the binned kernel, which the Arrow path
+  already used internally. A caller implements `ColumnSource::read` (a range of rows of one column
+  as doubles) and gets the predictions of the same data as a float64 matrix, without building a
+  row-major copy. miter uses it to predict DataFrames.
+
+### Changed
+
+- **Faster encoding of miter categories:**
+  - Arrow strings are looked up in the category index without a copy per value (`std::string_view`).
+  - In Python, numeric, boolean and string columns (pandas or numpy) are turned into miter's text
+    once per distinct value instead of once per row.
+  - Object and date columns still go row by row, since grouping them by pandas' hashing would merge
+    `True` with `1` and turn dates into a different text from miter's. A new test checks the
+    encoding against the row-by-row text for 14 kinds of column.
+  Predictions are unchanged.
+
 ## [0.5.1] — 2026-11-29
 
 ### Fixed
