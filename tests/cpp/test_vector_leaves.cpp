@@ -228,3 +228,79 @@ TEST(VectorLeaves, BuildRejectsInvalidVectorTrees) {
     single_output.tree_outputs.clear();
     EXPECT_THROW(lignum::build_model(single_output), std::invalid_argument);
 }
+
+namespace {
+
+// Trees [t0, t1) of a forest (same base scores, which predict_raw_from does not add).
+lignum::ir::Forest slice(const lignum::ir::Forest& f, size_t t0, size_t t1) {
+    lignum::ir::Forest s = f;
+    s.trees.assign(f.trees.begin() + static_cast<std::ptrdiff_t>(t0), f.trees.begin() + static_cast<std::ptrdiff_t>(t1));
+    if (!f.tree_outputs.empty()) {
+        s.tree_outputs.assign(f.tree_outputs.begin() + static_cast<std::ptrdiff_t>(t0),
+                              f.tree_outputs.begin() + static_cast<std::ptrdiff_t>(t1));
+    }
+    return s;
+}
+
+struct MatrixColumns final : lignum::ColumnSource {
+    const double* X;
+    size_t n_cols;
+    MatrixColumns(const double* x, size_t c) : X(x), n_cols(c) {}
+    void read(size_t column, size_t begin, size_t count, double* dst) const override {
+        for (size_t r = 0; r < count; r++) dst[r] = X[(begin + r) * n_cols + column];
+    }
+};
+
+// The forest predicted range by range (the first range from the base scores, the next ones with
+// predict_raw_from on the previous output) equals the whole forest bit for bit, in every kernel.
+void check_ranges(const lignum::ir::Forest& whole, size_t K, const std::string& tag) {
+    const size_t n_trees = whole.trees.size();
+    const std::vector<size_t> cuts = {0, n_trees / 3, (2 * n_trees) / 3 + 1, n_trees};
+    lignum::CompileOptions o;
+    o.cache_dir = (std::filesystem::temp_directory_path() / ("lignum_test_ranges_" + tag)).string();
+    std::filesystem::remove_all(o.cache_dir);
+    enum Kind { KNodeK, Binned, Compiled, Columns };
+    for (Kind kind : {KNodeK, Binned, Compiled, Columns}) {
+        auto build = [&](const lignum::ir::Forest& f) {
+            auto m = lignum::build_model(f, kind != KNodeK);
+            if (kind == Compiled) {
+                m.compiled = lignum::compile_forest(m, o, nullptr);
+                m.compiled_min_rows = 0;
+            }
+            return m;
+        };
+        const auto ref = build(whole);
+        std::vector<lignum::Model> parts;
+        for (size_t p = 0; p + 1 < cuts.size(); p++) parts.push_back(build(slice(whole, cuts[p], cuts[p + 1])));
+        for (size_t n : {size_t{1}, size_t{4}, size_t{9}, size_t{137}}) {
+            const auto X = rows(n, 900 + n);
+            const MatrixColumns cols(X.data(), kFeatures);
+            std::vector<double> want(n * K), got(n * K);
+            ref.predict_raw(X.data(), n, kFeatures, want.data(), 2);
+            for (size_t p = 0; p < parts.size(); p++) {
+                if (kind == Columns) {
+                    if (p == 0) lignum::predict_columns(parts[p], cols, n, kFeatures, got.data(), true, 2);
+                    else        lignum::predict_columns_raw_from(parts[p], cols, n, kFeatures, got.data(), 2);
+                } else if (p == 0) {
+                    parts[p].predict_raw(X.data(), n, kFeatures, got.data(), 2);
+                } else {
+                    parts[p].predict_raw_from(X.data(), n, kFeatures, got.data(), 2);
+                }
+            }
+            expect_same(want, got, (tag + " kind " + std::to_string(kind) + " n " + std::to_string(n)).c_str());
+        }
+    }
+}
+
+} // namespace
+
+TEST(PredictRawFrom, RangesChainedEqualWholeForest) {
+    check_ranges(make_pair(21, 5, 30, 5, true, true, 4).vec, 5, "sym");       // vector + single-output trees
+    check_ranges(make_pair(22, 4, 24, 4, false, true, 0).expanded, 4, "mc");  // per-class trees, oblique
+    lignum::ir::Forest reg = make_pair(23, 1, 40, 5, false, false, 0).expanded;  // one output
+    reg.base_scores.clear();
+    reg.tree_outputs.clear();
+    reg.base_score = 0.25;
+    reg.transform = lignum::transform::Identity;
+    check_ranges(reg, 1, "reg");
+}

@@ -543,8 +543,10 @@ namespace lignum {
                         } else {
                             dst = &out[i_begin * K];
                         }
-                        for (size_t r = 0; r < count; r++) {
-                            for (size_t c = 0; c < K; c++) dst[r * K + c] = static_cast<double>(static_cast<Acc>(m_.base_scores[c]));
+                        if (!m_.margins_from_out) {
+                            for (size_t r = 0; r < count; r++) {
+                                for (size_t c = 0; c < K; c++) dst[r * K + c] = static_cast<double>(static_cast<Acc>(m_.base_scores[c]));
+                            }
                         }
                         for (size_t t_start = 0; t_start < m_.n_offsets; t_start += T_BLOCK) {
                             const size_t t_end = std::min(t_start + T_BLOCK, m_.n_offsets);
@@ -559,8 +561,10 @@ namespace lignum {
                             finish(i_begin, i_end, out);
                         }
                     } else {
-                        const double base = static_cast<double>(static_cast<Acc>(m_.base_scores[0]));
-                        for (size_t i = i_begin; i < i_end; i++) out[i] = base;
+                        if (!m_.margins_from_out) {
+                            const double base = static_cast<double>(static_cast<Acc>(m_.base_scores[0]));
+                            for (size_t i = i_begin; i < i_end; i++) out[i] = base;
+                        }
                         for (size_t t_start = 0; t_start < m_.n_offsets; t_start += T_BLOCK) {
                             const size_t t_end = std::min(t_start + T_BLOCK, m_.n_offsets);
                             accumulate(i_begin, i_end, t_start, t_end, out);
@@ -1305,6 +1309,7 @@ namespace lignum {
                                                 double* LIGNUM_RESTRICT out, double* LIGNUM_RESTRICT margins_buf) {
             const size_t K = Multi ? m.n_outputs : 1;
             double* LIGNUM_RESTRICT dst = (Multi && argmax) ? margins_buf : &out[i_begin * K];
+            if (m.margins_from_out) return dst;  // predict_raw_from: start from the caller's margins
             for (size_t r = 0; r < count; r++) {
                 for (size_t c = 0; c < K; c++) dst[r * K + c] = static_cast<double>(static_cast<Acc>(m.base_scores[c]));
             }
@@ -1997,6 +2002,22 @@ namespace lignum {
     void Model::predict_raw(const double* LIGNUM_RESTRICT X, size_t n_samples, size_t n_features, double* LIGNUM_RESTRICT out_preds,
                             int n_jobs, Strategy strategy) const {
         dispatch(*this, X, n_samples, n_features, out_preds, n_jobs, strategy, true);
+    }
+
+    void Model::predict_raw_from(const double* LIGNUM_RESTRICT X, size_t n_samples, size_t n_features, double* LIGNUM_RESTRICT inout,
+                                 int n_jobs, Strategy strategy) const {
+        if (oblivious) throw std::invalid_argument("predict_raw_from does not support CatBoost models.");
+        Model from = *this;
+        from.margins_from_out = true;
+        dispatch(from, X, n_samples, n_features, inout, n_jobs, strategy, true);
+    }
+
+    void predict_columns_raw_from(const Model& model, const ColumnSource& source, size_t n_rows, size_t n_columns,
+                                  double* inout, int n_jobs, Strategy strategy) {
+        if (model.oblivious) throw std::invalid_argument("predict_columns_raw_from does not support CatBoost models.");
+        Model from = model;
+        from.margins_from_out = true;
+        predict_columns(from, source, n_rows, n_columns, inout, true, n_jobs, strategy);
     }
 
     size_t Model::n_trees() const {

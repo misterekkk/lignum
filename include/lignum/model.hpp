@@ -246,6 +246,9 @@ namespace lignum {
             std::shared_ptr<const BinnedForest> binned;  // binned kernel for batches; null when disabled or unsupported
             std::shared_ptr<const CompiledForest> compiled;  // experimental: trees compiled to native code (needs binned)
             size_t compiled_min_rows = 0;  // batches with fewer rows use the interpreter even when compiled
+            // Internal, set on a copy by predict_raw_from / predict_columns_raw_from: the kernels start
+            // each row from the margins already in the output instead of the base scores.
+            bool margins_from_out = false;
             std::shared_ptr<const ObliviousForest> oblivious;  // CatBoost model: predicted by its own kernel, no KNodes
 
             Model() = default;
@@ -261,6 +264,13 @@ namespace lignum {
                          int n_jobs = -1, Strategy strategy = Strategy::Auto) const;
             void predict_raw(const double* LIGNUM_RESTRICT X, size_t n_samples, size_t n_features, double* LIGNUM_RESTRICT out_preds,
                              int n_jobs = -1, Strategy strategy = Strategy::Auto) const;
+            // Adds the trees' raw scores to the margins already in inout (n_samples * n_outputs
+            // doubles, row-major), in model order; the base scores are not added. A forest split into
+            // consecutive ranges of trees (base scores in the first range only) and predicted range by
+            // range this way gives the whole forest's raw scores bit for bit when the model accumulates
+            // in double (float32 = false). Throws std::invalid_argument for CatBoost models.
+            void predict_raw_from(const double* LIGNUM_RESTRICT X, size_t n_samples, size_t n_features, double* LIGNUM_RESTRICT inout,
+                                  int n_jobs = -1, Strategy strategy = Strategy::Auto) const;
             void save(const std::string& filepath) const;
 
             size_t n_trees() const;      // trees in model order, every class counted (CatBoost: symmetric trees)

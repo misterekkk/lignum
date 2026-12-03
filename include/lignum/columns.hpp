@@ -21,4 +21,9 @@ namespace lignum {
     void predict_columns(const Model& model, const ColumnSource& source, size_t n_rows, size_t n_columns, double* out,
                          bool raw_score = false, int n_jobs = -1, Strategy strategy = Strategy::Auto);
 
+    // Like Model::predict_raw_from (raw scores added to the margins already in inout) on the
+    // equivalent float64 matrix. Requires the binned kernel (model.binned).
+    void predict_columns_raw_from(const Model& model, const ColumnSource& source, size_t n_rows, size_t n_columns,
+                                  double* inout, int n_jobs = -1, Strategy strategy = Strategy::Auto);
+
 } // namespace lignum
