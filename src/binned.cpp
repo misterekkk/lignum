@@ -442,6 +442,7 @@ namespace lignum {
             std::vector<double> leaves;
             int leaf_depth = -1;
             uint8_t has_cat = 0;
+            size_t width = 1;  // values per leaf: n_outputs for a vector tree (tree_output::All)
 
             bool record_slot(int level, const ONodeSlot& sl) {
                 if (level >= kMaxSymDepth) return false;
@@ -463,7 +464,8 @@ namespace lignum {
                 if (ref >= 0) return false;
                 if (leaf_depth < 0) leaf_depth = level;
                 else if (leaf_depth != level) return false;
-                leaves.push_back(model.leaf_values[(-ref) - 1]);
+                const double* v = model.leaf_values + ((-ref) - 1);
+                leaves.insert(leaves.end(), v, v + width);
                 return true;
             }
 
@@ -549,12 +551,13 @@ namespace lignum {
         sym->trees.reserve(f.n_trees);
         int max_depth = 0;
         for (size_t t = 0; t < f.n_trees; t++) {
-            SymCollector col{model, f, {}, {}, {}, -1, 0};
+            SymCollector col{model, f, {}, {}, {}, -1, 0, 1};
+            if (model.n_outputs > 1 && model.tree_outputs[t] == tree_output::All) col.width = model.n_outputs;
             const bool is_oblique = (f.tree_kind[t] & tree_kind::Oblique) != 0;
             const bool ok = is_oblique ? col.walk_onode(f.roots[t], 0, 0)
                                        : col.walk_bnode(f.roots[t], 0, 0);
             if (!ok || col.leaf_depth < 0 || col.leaf_depth > kMaxSymDepth) return nullptr;
-            if (col.leaves.size() != (size_t{1} << col.leaf_depth)) return nullptr;
+            if (col.leaves.size() != (size_t{1} << col.leaf_depth) * col.width) return nullptr;
             if (col.level_slots.size() != static_cast<size_t>(col.leaf_depth)) return nullptr;
 
             SymTree st;

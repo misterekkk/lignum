@@ -25,6 +25,7 @@ namespace lignum {
     struct TempBinNode {
         bool is_leaf = false;
         double threshold_or_value = 0.0;
+        std::vector<double> leaf_vector;    // leaf of a vector tree: one value per output (else empty)
         int32_t feature_id = -1;
         int32_t default_dir = 0;        // 0 = left, 1 = right
         bool zero_is_missing = false;

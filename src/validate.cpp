@@ -160,7 +160,9 @@ namespace lignum {
                 check_child(-1, m.tree_offsets[t], m.n_nodes, m.n_leaves, "tree root");
                 if ((m.tree_kinds[t] & ~tree_kind::All) != 0) fail("unknown tree kind");
                 if (!m.has_special_trees && m.tree_kinds[t] != tree_kind::Numeric) fail("special tree without special-trees flag");
-                if (m.n_outputs > 1 && m.tree_outputs[t] >= m.n_outputs) fail("tree output out of range");
+                if (m.n_outputs > 1 && m.tree_outputs[t] >= m.n_outputs && m.tree_outputs[t] != tree_output::All) {
+                    fail("tree output out of range");
+                }
             }
             // In range now (checked above).
             SingleReferences refs(m.n_nodes, "a node");
@@ -206,6 +208,25 @@ namespace lignum {
                     }
                     if (ctr != ((m.tree_kinds[t] & tree_kind::Ctr) != 0)) {
                         fail("tree kind does not match its CTR splits");
+                    }
+                }
+            }
+            // Vector trees: every leaf reference starts n_outputs values inside leaf_values (the
+            // check above covered the first value only). Nodes are in range and referenced once.
+            if (m.n_outputs > 1) {
+                std::vector<int32_t> stack;
+                for (size_t t = 0; t < m.n_offsets; t++) {
+                    if (m.tree_outputs[t] != tree_output::All) continue;
+                    stack.assign(1, m.tree_offsets[t]);
+                    while (!stack.empty()) {
+                        const int32_t i = stack.back();
+                        stack.pop_back();
+                        if (i < 0) {
+                            const size_t first = static_cast<size_t>(-(static_cast<int64_t>(i) + 1));
+                            if (first > m.n_leaves || m.n_outputs > m.n_leaves - first) fail("vector leaf out of range");
+                            continue;
+                        }
+                        for (int c = 0; c < 4; c++) stack.push_back(m.k_nodes[i].children[c]);
                     }
                 }
             }

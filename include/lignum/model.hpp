@@ -52,6 +52,15 @@ namespace lignum {
         constexpr uint8_t XGBoostCategory = 1 << 2;  // categorical slot with XGBoost semantics (see slot_kind)
     } // namespace dir_bits
 
+    // Output of a tree in a multi-output model (`Model::tree_outputs`): a class < n_outputs, or
+    // `All` for a tree with vector leaves (miter's shared multiclass rounds): each of its leaves
+    // holds n_outputs consecutive values in `leaf_values` (the leaf reference points at the
+    // first), added to outputs 0..n_outputs-1 of the row. Part of the binary format (the leaf
+    // widths of the 0.10 extension are n_outputs for these trees, 1 otherwise).
+    namespace tree_output {
+        constexpr uint16_t All = 0xFFFF;
+    } // namespace tree_output
+
     // Per-tree kinds: the kernel picks a traversal per tree, so special cases only cost
     // in the trees that need them. Values are part of the binary format.
     namespace tree_kind {

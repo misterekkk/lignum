@@ -447,7 +447,10 @@ namespace lignum {
                 ext.n_ctr_slots = n_ctr_slots;
                 ext.n_ctr_values = n_ctr_values;
                 out.write(reinterpret_cast<const char*>(&ext), sizeof(ext));
-                const std::vector<uint16_t> widths(n_offsets, 1);
+                std::vector<uint16_t> widths(n_offsets, 1);
+                for (size_t t = 0; n_outputs > 1 && t < n_offsets; t++) {
+                    if (tree_outputs[t] == tree_output::All) widths[t] = static_cast<uint16_t>(n_outputs);
+                }
                 padded_write(out, reinterpret_cast<const char*>(widths.data()), widths.size() * sizeof(uint16_t));
                 padded_write(out, reinterpret_cast<const char*>(oblique_splits), ext.n_oblique * sizeof(ObliqueSplit));
                 padded_write(out, reinterpret_cast<const char*>(quantizers), ext.n_quantizers * sizeof(FeatureQuantizer));
@@ -655,9 +658,12 @@ namespace lignum {
             for (size_t t = 0; t < ext.n_leaf_widths; t++) {
                 uint16_t w;
                 std::memcpy(&w, widths + t, sizeof(w));
-                if (w != 1) {
-                    throw std::runtime_error("The model has vector leaves (leaf width " + std::to_string(w) +
-                                             "), which this lignum cannot predict.");
+                // Width n_outputs exactly for the trees whose output is tree_output::All (vector
+                // leaves; their leaf ranges are checked by validate_model), 1 for the others.
+                const bool vector_tree = model.n_outputs > 1 && model.tree_outputs[t] == tree_output::All;
+                if (w != (vector_tree ? model.n_outputs : 1U)) {
+                    throw std::runtime_error("Invalid model file: leaf width " + std::to_string(w) +
+                                             " does not match the tree's output.");
                 }
             }
             offset += align(ext.n_leaf_widths * sizeof(uint16_t));

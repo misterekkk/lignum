@@ -129,6 +129,11 @@ namespace lignum {
     }
 
     int32_t Builder::process_leaf(TempBinNode* node, VectorData& data) {
+        if (!node->leaf_vector.empty()) {  // vector leaf: the reference points at its first value
+            const size_t first = data.leaf_values.size();
+            data.leaf_values.insert(data.leaf_values.end(), node->leaf_vector.begin(), node->leaf_vector.end());
+            return -static_cast<int32_t>(first + 1);
+        }
         data.leaf_values.push_back(node->threshold_or_value);
         return -static_cast<int32_t>(data.leaf_values.size());
     }

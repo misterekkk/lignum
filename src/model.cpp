@@ -424,6 +424,23 @@ namespace lignum {
             return leaves[(-node) - 1];
         }
 
+        // Adds leaf `node` of a tree with output `output` to a row's K outputs `row_out`, in model
+        // order: one value to its class, or (tree_output::All, vector leaves) K consecutive values
+        // to classes 0..K-1. The branch is per tree, so it is predictable.
+        template <typename Acc>
+        LIGNUM_INLINE void add_leaf(double* LIGNUM_RESTRICT row_out, size_t K, uint16_t output,
+                                    const double* LIGNUM_RESTRICT leaves, int32_t node) {
+            if (output != tree_output::All) {
+                double& slot = row_out[output];
+                slot = static_cast<double>(static_cast<Acc>(slot) + static_cast<Acc>(leaf_value(leaves, node)));
+                return;
+            }
+            const double* LIGNUM_RESTRICT v = &leaves[(-node) - 1];
+            for (size_t k = 0; k < K; k++) {
+                row_out[k] = static_cast<double>(static_cast<Acc>(row_out[k]) + static_cast<Acc>(v[k]));
+            }
+        }
+
         // Tree traversal shared by all strategies. Leaves are always added to a row's running
         // sum (kept in out_preds between tiles) in model order, exactly like the source library,
         // so every strategy produces bit-identical results.
@@ -674,8 +691,7 @@ namespace lignum {
                     const size_t K = m_.n_outputs;
 
                     auto add = [&](size_t i, size_t t, int32_t node) LIGNUM_LAMBDA_INLINE {
-                        double& slot = dst[(i - i_begin) * K + outputs[t]];
-                        slot = static_cast<double>(static_cast<Acc>(slot) + static_cast<Acc>(leaf_value(leaf_values, node)));
+                        add_leaf<Acc>(&dst[(i - i_begin) * K], K, outputs[t], leaf_values, node);
                     };
 
                     size_t i_cur = i_begin;
@@ -1426,8 +1442,11 @@ namespace lignum {
 
                 // Adds a leaf to the running sum of local row r's output for tree t, in model order.
                 LIGNUM_INLINE void add(double* LIGNUM_RESTRICT dst, size_t r, size_t t, int32_t node) const {
-                    const size_t slot = Multi ? r * m_.n_outputs + m_.tree_outputs[t] : r;
-                    dst[slot] = static_cast<double>(static_cast<Acc>(dst[slot]) + static_cast<Acc>(leaf_value(m_.leaf_values, node)));
+                    if constexpr (Multi) {
+                        add_leaf<Acc>(&dst[r * m_.n_outputs], m_.n_outputs, m_.tree_outputs[t], m_.leaf_values, node);
+                    } else {
+                        dst[r] = static_cast<double>(static_cast<Acc>(dst[r]) + static_cast<Acc>(leaf_value(m_.leaf_values, node)));
+                    }
                 }
 
                 void accumulate(const CodeT* LIGNUM_RESTRICT codes, size_t nd, const uint64_t* LIGNUM_RESTRICT decisions, size_t nw,
@@ -1670,8 +1689,11 @@ namespace lignum {
                 bool raw_score_;
 
                 LIGNUM_INLINE void add(double* LIGNUM_RESTRICT dst, size_t r, size_t t, int32_t node) const {
-                    const size_t slot = Multi ? r * m_.n_outputs + m_.tree_outputs[t] : r;
-                    dst[slot] += leaf_value(m_.leaf_values, node);
+                    if constexpr (Multi) {
+                        add_leaf<double>(&dst[r * m_.n_outputs], m_.n_outputs, m_.tree_outputs[t], m_.leaf_values, node);
+                    } else {
+                        dst[r] += leaf_value(m_.leaf_values, node);
+                    }
                 }
 
                 void accumulate(const uint16_t* LIGNUM_RESTRICT codes, size_t stride, const uint64_t* LIGNUM_RESTRICT decisions,
@@ -1796,6 +1818,11 @@ namespace lignum {
                 size_t n_features_;
                 bool raw_score_;
 
+                // A vector leaf (tree_output::All): K values to the row's K outputs, in class order.
+                static LIGNUM_INLINE void add_vector(double* LIGNUM_RESTRICT row_out, const double* LIGNUM_RESTRICT v, size_t K) {
+                    for (size_t k = 0; k < K; k++) row_out[k] += v[k];
+                }
+
                 void accumulate(const uint16_t* LIGNUM_RESTRICT codes, size_t stride, const uint64_t* LIGNUM_RESTRICT decisions,
                                 size_t nw, size_t count, size_t t_begin, size_t t_end, double* LIGNUM_RESTRICT dst) const {
                     static constexpr uint64_t kZeroDecision = 0;
@@ -1824,11 +1851,18 @@ namespace lignum {
                                     idx2 = (idx2 << 1) | static_cast<uint32_t>(odir<Cat>(sl, r2));
                                     idx3 = (idx3 << 1) | static_cast<uint32_t>(odir<Cat>(sl, r3));
                                 }
-                                const size_t out_col = Multi ? st.output : 0;
-                                dst[i * K + out_col]       += tl[idx0];
-                                dst[(i + 1) * K + out_col] += tl[idx1];
-                                dst[(i + 2) * K + out_col] += tl[idx2];
-                                dst[(i + 3) * K + out_col] += tl[idx3];
+                                if (Multi && st.output == tree_output::All) {
+                                    add_vector(&dst[i * K], tl + idx0 * K, K);
+                                    add_vector(&dst[(i + 1) * K], tl + idx1 * K, K);
+                                    add_vector(&dst[(i + 2) * K], tl + idx2 * K, K);
+                                    add_vector(&dst[(i + 3) * K], tl + idx3 * K, K);
+                                } else {
+                                    const size_t out_col = Multi ? st.output : 0;
+                                    dst[i * K + out_col]       += tl[idx0];
+                                    dst[(i + 1) * K + out_col] += tl[idx1];
+                                    dst[(i + 2) * K + out_col] += tl[idx2];
+                                    dst[(i + 3) * K + out_col] += tl[idx3];
+                                }
                             };
                             if (st.has_cat) step4(std::true_type{});
                             else            step4(std::false_type{});
@@ -1846,8 +1880,12 @@ namespace lignum {
                             } else {
                                 for (uint32_t lv = 0; lv < st.depth; lv++) idx = (idx << 1) | static_cast<uint32_t>(odir<false>(ts[lv], r));
                             }
-                            const size_t out_col = Multi ? st.output : 0;
-                            dst[i * K + out_col] += tl[idx];
+                            if (Multi && st.output == tree_output::All) {
+                                add_vector(&dst[i * K], tl + idx * K, K);
+                            } else {
+                                const size_t out_col = Multi ? st.output : 0;
+                                dst[i * K + out_col] += tl[idx];
+                            }
                         }
                     }
                 }

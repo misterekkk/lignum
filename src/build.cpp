@@ -26,15 +26,24 @@ namespace lignum {
         // Children come after their parent, so the walk below always ends and every node has
         // at most one parent (checked: a node reached twice is rejected).
         std::unique_ptr<TempBinNode> convert(const ir::Forest& f, const ir::Tree& tree, uint32_t i,
-                                             int depth, std::vector<uint8_t>& seen) {
+                                             int depth, std::vector<uint8_t>& seen, size_t width) {
             if (depth > 1024) invalid("tree deeper than 1024 nodes");
             if (i >= tree.nodes.size()) invalid("child index out of range");
             if (seen[i]++) invalid("node referenced more than once");
             const ir::Node& n = tree.nodes[i];
             auto out = std::make_unique<TempBinNode>();
             if (n.kind == ir::Node::Kind::Leaf) {
-                if (!std::isfinite(n.value)) invalid("leaf value is not finite");
                 out->is_leaf = true;
+                if (width > 1) {
+                    if (n.values.size() != width) invalid("a leaf of a vector tree needs one value per output");
+                    for (double v : n.values) {
+                        if (!std::isfinite(v)) invalid("leaf value is not finite");
+                    }
+                    out->leaf_vector = n.values;
+                    return out;
+                }
+                if (!n.values.empty()) invalid("leaf values given in a tree with one output");
+                if (!std::isfinite(n.value)) invalid("leaf value is not finite");
                 out->threshold_or_value = n.value;
                 return out;
             }
@@ -90,8 +99,8 @@ namespace lignum {
                 default:
                     invalid("unknown node kind");
             }
-            out->left = convert(f, tree, n.left, depth + 1, seen);
-            out->right = convert(f, tree, n.right, depth + 1, seen);
+            out->left = convert(f, tree, n.left, depth + 1, seen, width);
+            out->right = convert(f, tree, n.right, depth + 1, seen, width);
             return out;
         }
 
@@ -158,7 +167,7 @@ namespace lignum {
         } else {
             if (forest.tree_outputs.size() != forest.trees.size()) invalid("tree_outputs must match tree count");
             for (uint16_t o : forest.tree_outputs) {
-                if (o >= base_scores.size()) invalid("tree output out of range");
+                if (o >= base_scores.size() && o != tree_output::All) invalid("tree output out of range");
             }
         }
 
@@ -207,11 +216,13 @@ namespace lignum {
         std::vector<std::unique_ptr<TempBinNode>> temp;
         temp.reserve(forest.trees.size());
         bool any_oblique = false;
-        for (const ir::Tree& tree : forest.trees) {
+        for (size_t t = 0; t < forest.trees.size(); t++) {
+            const ir::Tree& tree = forest.trees[t];
             if (tree.nodes.empty()) invalid("empty tree");
             for (const ir::Node& n : tree.nodes) any_oblique |= n.kind == ir::Node::Kind::Oblique;
             std::vector<uint8_t> seen(tree.nodes.size(), 0);
-            temp.push_back(convert(forest, tree, 0, 0, seen));
+            const bool vector_tree = base_scores.size() > 1 && forest.tree_outputs[t] == tree_output::All;
+            temp.push_back(convert(forest, tree, 0, 0, seen, vector_tree ? base_scores.size() : 1));
         }
         if (any_oblique && forest.quantizers.empty()) invalid("oblique splits need quantizers");
 

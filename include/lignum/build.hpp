@@ -35,6 +35,8 @@ namespace lignum {
             uint32_t right = 0;
             uint32_t feature = 0;              // Numeric / Categorical: input column; Ctr: CTR table index
             double value = 0.0;                // Numeric / Ctr: threshold; Leaf: leaf value
+            std::vector<double> values;        // Leaf of a vector tree (tree output tree_output::All):
+                                               // one value per output; empty otherwise
             std::vector<uint32_t> categories;  // Categorical: the set going left
             ObliqueSplit oblique;              // Oblique
         };
@@ -47,7 +49,8 @@ namespace lignum {
             std::vector<Tree> trees;   // model order
             double base_score = 0.0;   // single-output margin space; overridden when base_scores is non-empty
             std::vector<double> base_scores;    // multi-output (K classes): K entries in margin space
-            std::vector<uint16_t> tree_outputs; // output (class < K) of each tree when base_scores.size() > 1
+            std::vector<uint16_t> tree_outputs; // output (class < K) of each tree when base_scores.size() > 1,
+                                                // or tree_output::All: a tree whose leaves hold K values
             uint8_t transform = transform::Identity;  // Identity, Sigmoid, Softmax, Exp, Log1pExp, Argmax
             uint32_t n_features = 0;   // input columns (at least every column a split reads)
             std::vector<FeatureQuantizer> quantizers;          // n_features entries when there are oblique splits

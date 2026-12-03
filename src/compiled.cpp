@@ -294,12 +294,24 @@ namespace lignum {
 
                 const char* acc() const { return float32_ ? "float" : "double"; }
 
-                void tree(std::ostream& out, size_t t, const std::string& sum) {
+                // Tree t adds its leaf to `sum`; with width > 1 (vector leaves, tree_output::All)
+                // the leaf's `width` values go to s0 .. s{width-1}, in class order.
+                void tree(std::ostream& out, size_t t, const std::string& sum, size_t width = 1) {
+                    width_ = width;
                     if (f_.sym) {
                         sym_tree(out, t, sum);
                         return;
                     }
-                    leaf_ = sum + " += ";
+                    if (width > 1) {  // the walk selects the leaf's first table index
+                        out << "    { size_t lb = 0;\n";
+                        leaf_ = "lb = ";
+                        lopen_ = "";
+                        lclose_ = "";
+                    } else {
+                        leaf_ = sum + " += ";
+                        lopen_ = "L[";
+                        lclose_ = "]";
+                    }
                     leaf_end_ = "; goto end_" + std::to_string(t) + ";";
                     if ((f_.tree_kind[t] & tree_kind::Oblique) != 0) {
                         cat_ = (f_.tree_kind[t] & tree_kind::Categorical) != 0;
@@ -308,6 +320,10 @@ namespace lignum {
                         ref(out, f_.roots[t], 2);
                     }
                     out << "    end_" << t << ":;\n";
+                    if (width > 1) {
+                        for (size_t k = 0; k < width; k++) out << "      s" << k << " += L[lb + " << k << "];\n";
+                        out << "    }\n";
+                    }
                 }
 
                 // Leaves of the current block, read as L[k] (index in the block's table).
@@ -325,12 +341,17 @@ namespace lignum {
                 const double* leaf_values_;
                 bool float32_;
                 std::string leaf_, leaf_end_;
+                std::string lopen_ = "L[", lclose_ = "]";  // empty in a vector tree: the index itself
+                size_t width_ = 1;                         // values per leaf of the current tree
                 std::vector<double> table_values_;
                 std::unordered_map<int32_t, size_t> table_index_;
 
                 size_t slot(int32_t r) {
                     auto [it, inserted] = table_index_.try_emplace(r, table_values_.size());
-                    if (inserted) table_values_.push_back(leaf_values_[(-r) - 1]);
+                    if (inserted) {
+                        const double* v = leaf_values_ + ((-r) - 1);
+                        table_values_.insert(table_values_.end(), v, v + width_);
+                    }
                     return it->second;
                 }
 
@@ -350,7 +371,7 @@ namespace lignum {
                     for (int i = 0; i < depth; i++) out << "  ";
                 }
 
-                std::string value(int32_t r) { return "L[" + std::to_string(slot(r)) + "]"; }
+                std::string value(int32_t r) { return lopen_ + std::to_string(slot(r)) + lclose_; }
 
                 // ---- ONode & Symmetric trees (see ONode, SymTree in binned.hpp) ----
                 bool cat_ = false;  // the slot may use categorical decision bits (zero weights)
@@ -384,9 +405,18 @@ namespace lignum {
                     const size_t base = table_values_.size();
                     const size_t n_leaves_tree = size_t{1} << st.depth;
                     const double* tl = f_.sym->leaves.data() + st.leaf_offset;
-                    table_values_.insert(table_values_.end(), tl, tl + n_leaves_tree);
+                    table_values_.insert(table_values_.end(), tl, tl + n_leaves_tree * width_);
+                    auto add = [&](const std::string& index) {  // index of the leaf's first value
+                        if (width_ == 1) {
+                            out << sum << " += L[" << index << "];";
+                            return;
+                        }
+                        for (size_t k = 0; k < width_; k++) out << (k ? " " : "") << "s" << k << " += L[" << index << " + " << k << "];";
+                    };
                     if (st.depth == 0) {
-                        out << "    " << sum << " += L[" << base << "];\n";
+                        out << "    ";
+                        add(std::to_string(base));
+                        out << "\n";
                         return;
                     }
                     out << "    { uint32_t idx = 0;\n";
@@ -395,7 +425,9 @@ namespace lignum {
                         cat_ = (st.has_cat != 0) && ((sl.w[0] | sl.w[1] | sl.w[2]) == 0);
                         out << "      idx = (idx << 1) | (uint32_t)(" << ocondition(sl) << ");\n";
                     }
-                    out << "      " << sum << " += L[" << base << " + idx]; }\n";
+                    out << "      ";
+                    add(width_ == 1 ? std::to_string(base) + " + idx" : std::to_string(base) + " + idx * " + std::to_string(width_));
+                    out << " }\n";
                 }
 
                 void oref(std::ostream& out, int32_t r, int depth) {
@@ -424,7 +456,7 @@ namespace lignum {
                     }
                     if (left < 0 && right < 0) {
                         indent(out, depth);
-                        out << leaf_ << "L[(" << ocondition(o.s[s]) << ") ? " << slot(right) << " : " << slot(left) << "]" << leaf_end_ << "\n";
+                        out << leaf_ << lopen_ << "(" << ocondition(o.s[s]) << ") ? " << slot(right) << " : " << slot(left) << lclose_ << leaf_end_ << "\n";
                         return;
                     }
                     indent(out, depth);
@@ -456,7 +488,7 @@ namespace lignum {
                     if (right >= 0 || left >= 0) return false;
                     indent(out, depth);
                     // Select the index, then one load.
-                    out << leaf_ << "L[(" << condition(f_, b, s, *locals_) << ") ? " << slot(right) << " : " << slot(left) << "]" << leaf_end_ << "\n";
+                    out << leaf_ << lopen_ << "(" << condition(f_, b, s, *locals_) << ") ? " << slot(right) << " : " << slot(left) << lclose_ << leaf_end_ << "\n";
                     return true;
                 }
 
@@ -1214,7 +1246,11 @@ namespace lignum {
                 std::vector<size_t> uses(f.n_features, 0);
                 for (size_t t = begin; t < end; t++) {
                     gen.count_locals(t, uses);
-                    outputs[K > 1 ? model.tree_outputs[t] : 0] = true;
+                    if (K > 1 && model.tree_outputs[t] == tree_output::All) {
+                        std::fill(outputs.begin(), outputs.end(), true);
+                    } else {
+                        outputs[K > 1 ? model.tree_outputs[t] : 0] = true;
+                    }
                 }
                 // Locals for the most used features only: more than the registers would be
                 // spilled to the stack and reloaded anyway.
@@ -1227,7 +1263,11 @@ namespace lignum {
                 gen.set_locals(&locals);
                 gen.begin_block();
                 std::ostringstream body;
-                for (size_t t = begin; t < end; t++) gen.tree(body, t, "s" + std::to_string(K > 1 ? model.tree_outputs[t] : 0));
+                for (size_t t = begin; t < end; t++) {
+                    const bool vector_tree = K > 1 && model.tree_outputs[t] == tree_output::All;
+                    gen.tree(body, t, vector_tree ? std::string() : "s" + std::to_string(K > 1 ? model.tree_outputs[t] : 0),
+                             vector_tree ? K : 1);
+                }
                 // Leaves of the block in a table: one load per leaf instead of a 64-bit constant
                 // built in the code (mov + 3 movk + fmov). M4, 1 thread: Covertype 488 -> 435 ms,
                 // Bank 51.8 -> 46.8 ms. The empty asm hides the contents, so the compiler loads
