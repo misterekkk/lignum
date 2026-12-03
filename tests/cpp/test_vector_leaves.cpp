@@ -15,6 +15,7 @@
 #include <random>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace {
@@ -160,10 +161,17 @@ void check_pair(const Pair& p, size_t K, bool expect_sym, const std::string& tag
     compiled.compiled = lignum::compile_forest(compiled, o, nullptr);
     compiled.compiled_min_rows = 0;
 
-    const auto path = (std::filesystem::temp_directory_path() / ("lignum_vector_" + tag + ".bin")).string();
-    binned.save(path);
-    const auto loaded = lignum::load(path, "auto", true);
-    std::filesystem::remove(path);
+    // Removed after `loaded` (declared later, destroyed first): on Windows a loaded model keeps
+    // its file mapped, so it cannot be deleted while the model lives.
+    struct RemoveOnExit {
+        std::string path;
+        ~RemoveOnExit() {
+            std::error_code ec;
+            std::filesystem::remove(path, ec);
+        }
+    } file{(std::filesystem::temp_directory_path() / ("lignum_vector_" + tag + ".bin")).string()};
+    binned.save(file.path);
+    const auto loaded = lignum::load(file.path, "auto", true);
 
     for (size_t n : {size_t{1}, size_t{3}, size_t{4}, size_t{9}, size_t{137}}) {
         const auto X = rows(n, 77 + n);
