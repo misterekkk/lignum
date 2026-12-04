@@ -9,6 +9,7 @@ and lignum (`pip install ".[test]"`). Models are small, so the fuzzer runs many 
 """
 
 import json
+import struct
 import sys
 import warnings
 from pathlib import Path
@@ -93,6 +94,33 @@ def main(out: Path) -> None:
     miter_dir = Path(__file__).resolve().parents[1] / "python" / "data" / "miter"
     for name in ("binary_leafwise", "regression_symmetric"):
         (out / "lignum" / f"miter_{name}.bin").write_bytes((miter_dir / f"{name}.bin").read_bytes())
+
+    # Format 0.10 mixed vector + scalar seed (tree 0: tree_output::All width=3, tree 1: scalar width=1).
+    def pad64(b: bytes) -> bytes:
+        return b + b"\x00" * ((-len(b)) % 64)
+
+    file_header = struct.pack(
+        "<6sBBBBBBIQQQQdH2s",
+        b"LIGNUM", 0, 10, 2, 1, 4, 0, 0x12345678,
+        1, 2, 2, 8, 1.0, 1, 3, b"\x00\x00",
+    )
+    info_header = struct.pack("<24sQIB3sII16s", b"corpus", 0, 0, 4, b"\x00\x00\x00", 0, 0, b"\x00" * 16)
+    k0 = struct.pack("<4d4i4H4B4B", 0.5, 0.0, 0.0, 0.0, -1, -1, -4, -4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    k1 = struct.pack("<4d4i4H4B4B", -0.2, 0.0, 0.0, 0.0, -7, -7, -8, -8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0)
+    ext_hdr = pad64(struct.pack("<Q", 2))
+    vec_bin = (
+        file_header + info_header + pad64(k0 + k1)
+        + pad64(struct.pack("<2i", 0, 1))
+        + pad64(struct.pack("<8d", 0.1, 0.2, 0.3, -0.1, -0.2, -0.3, 0.4, -0.4))
+        + pad64(struct.pack("<2B", 0, 0))
+        + pad64(struct.pack("<3d", 0.0, 0.0, 0.0))
+        + pad64(struct.pack("<2H", 0xFFFF, 0))
+        + pad64(struct.pack("<I", 0))
+        + ext_hdr
+        + pad64(struct.pack("<2H", 3, 1))
+    )
+    (out / "lignum" / "vector_leaves_010.bin").write_bytes(vec_bin)
+
     for d in ("lightgbm", "xgboost", "catboost", "lignum"):
         print(d, len(list((out / d).iterdir())), "files")
 

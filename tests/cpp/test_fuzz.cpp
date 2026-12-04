@@ -2,6 +2,7 @@
 // AddressSanitizer (cmake -DLIGNUM_SANITIZE=ON), which turns any out-of-bounds access into a failure.
 #include "test_util.hpp"
 #include "parsers/parsers.hpp"
+#include <lignum/build.hpp>
 
 #include <cmath>
 #include <cstring>
@@ -406,4 +407,46 @@ TEST(Fuzz, HugeFeatureCountDoesNotOomBinnedBuild) {
             // Rejecting corrupted fields is valid; allocating GBs or crashing is not.
         }
     }
+}
+
+TEST(Fuzz, CorruptedVectorLeafBinaryFilesAreRejectedOrSafe) {
+    lignum::ir::Forest f;
+    f.n_features = 4;
+    f.base_scores = {0.1, 0.2, 0.3, 0.4};
+    f.transform = lignum::transform::Softmax;
+    f.quantizers.assign(4, lignum::FeatureQuantizer{-2.0, 1000.0});
+    f.quantizer_constant.assign(4, 0);
+
+    // Tree 0: vector oblique tree (K = 4, 2 leaves).
+    lignum::ir::Tree vt;
+    vt.nodes.resize(3);
+    vt.nodes[0].kind = lignum::ir::Node::Kind::Oblique;
+    vt.nodes[0].oblique.k = 2;
+    vt.nodes[0].oblique.features = {0, 1, 0};
+    vt.nodes[0].oblique.weights = {3, -2, 0};
+    vt.nodes[0].oblique.threshold = 10;
+    vt.nodes[0].left = 1;
+    vt.nodes[0].right = 2;
+    vt.nodes[1].values = {0.1, 0.2, 0.3, 0.4};
+    vt.nodes[2].values = {-0.2, 0.0, 0.2, 0.1};
+
+    // Tree 1: scalar numeric tree (class 0, 2 leaves).
+    lignum::ir::Tree st;
+    st.nodes.resize(3);
+    st.nodes[0].kind = lignum::ir::Node::Kind::Numeric;
+    st.nodes[0].feature = 2;
+    st.nodes[0].value = 0.5;
+    st.nodes[0].left = 1;
+    st.nodes[0].right = 2;
+    st.nodes[1].value = 0.25;
+    st.nodes[2].value = -0.25;
+
+    f.trees = {vt, st};
+    f.tree_outputs = {lignum::tree_output::All, 0};
+    const auto bin_path = (std::filesystem::temp_directory_path() / "lignum_fuzz_vector_seed.bin").string();
+    lignum::build_model(f, true).save(bin_path);
+    const std::vector<char> raw = read_file(bin_path);
+    std::filesystem::remove(bin_path);
+    const std::string seed(raw.begin(), raw.end());
+    fuzz_file("fuzz_vector.bin", seed, "auto", 2000);
 }
