@@ -176,6 +176,7 @@ void check_pair(const Pair& p, size_t K, bool expect_sym, const std::string& tag
     } file{(std::filesystem::temp_directory_path() / ("lignum_vector_" + tag + ".bin")).string()};
     binned.save(file.path);
     const auto loaded = lignum::load(file.path, "auto", true);
+    EXPECT_EQ(loaded.total_leaves(), binned.total_leaves());
 
     for (size_t n : {size_t{1}, size_t{3}, size_t{4}, size_t{9}, size_t{137}}) {
         const auto X = rows(n, 77 + n);
