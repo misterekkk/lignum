@@ -603,23 +603,25 @@ TEST(VectorLeaves, CompiledScalarAndVectorSharingLeafRefMatchBinnedAndKNode) {
 
         const auto path = (std::filesystem::temp_directory_path() / "lignum_shared_slot.bin").string();
         write_bytes(path, bytes);
-        const auto knode = lignum::load(path, "auto", false);
-        auto compiled = lignum::load(path, "auto", true);
-        const auto binned = compiled;
+        {
+            const auto knode = lignum::load(path, "auto", false);
+            auto compiled = lignum::load(path, "auto", true);
+            const auto binned = compiled;
 
-        lignum::CompileOptions opts;
-        opts.cache_dir = (std::filesystem::temp_directory_path() / ("lignum_shared_slot_cache_" + std::to_string(vec_first))).string();
-        std::filesystem::remove_all(opts.cache_dir);
-        compiled.compiled = lignum::compile_forest(compiled, opts, nullptr);
-        compiled.compiled_min_rows = 0;
+            lignum::CompileOptions opts;
+            opts.cache_dir = (std::filesystem::temp_directory_path() / ("lignum_shared_slot_cache_" + std::to_string(vec_first))).string();
+            std::filesystem::remove_all(opts.cache_dir);
+            compiled.compiled = lignum::compile_forest(compiled, opts, nullptr);
+            compiled.compiled_min_rows = 0;
 
-        const std::vector<double> X = {-1.0, 1.0, -2.0, 2.0, -0.5, 0.5};
-        std::vector<double> out_k(6 * 4), out_b(6 * 4), out_c(6 * 4);
-        knode.predict_raw(X.data(), 6, 1, out_k.data(), 1);
-        binned.predict_raw(X.data(), 6, 1, out_b.data(), 1);
-        compiled.predict_raw(X.data(), 6, 1, out_c.data(), 1);
-        expect_same(out_k, out_b, "shared slot binned vs knode");
-        expect_same(out_k, out_c, "shared slot compiled vs knode");
+            const std::vector<double> X = {-1.0, 1.0, -2.0, 2.0, -0.5, 0.5};
+            std::vector<double> out_k(6 * 4), out_b(6 * 4), out_c(6 * 4);
+            knode.predict_raw(X.data(), 6, 1, out_k.data(), 1);
+            binned.predict_raw(X.data(), 6, 1, out_b.data(), 1);
+            compiled.predict_raw(X.data(), 6, 1, out_c.data(), 1);
+            expect_same(out_k, out_b, "shared slot binned vs knode");
+            expect_same(out_k, out_c, "shared slot compiled vs knode");
+        }
         std::filesystem::remove(path);
     }
 }
