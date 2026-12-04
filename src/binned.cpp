@@ -58,6 +58,16 @@ namespace lignum {
                     return split(kn, 0, left, right);
                 }
 
+                // BTNodes from_ref creates for the subtree at `ref`.
+                size_t count(int32_t ref) const {
+                    if (ref < 0) return 1;
+                    const KNode& kn = m_.k_nodes[ref];
+                    size_t n = 1;
+                    n += kn.children[0] == kn.children[1] ? 1 : 1 + count(kn.children[0]) + count(kn.children[1]);
+                    n += kn.children[2] == kn.children[3] ? 1 : 1 + count(kn.children[2]) + count(kn.children[3]);
+                    return n;
+                }
+
             private:
                 const Model& m_;
 
@@ -81,6 +91,20 @@ namespace lignum {
                     return static_cast<int32_t>(nodes.size() - 1);
                 }
         };
+
+        // BNodes Packer::pack creates for the subtree at BTNode i (three levels per node).
+        size_t count_bnodes(const std::vector<BTNode>& bt, int32_t i, int level = 0) {
+            if (bt[i].leaf) return 0;
+            if (level == 2) return count_bnodes(bt, bt[i].left, 0) + count_bnodes(bt, bt[i].right, 0);
+            return (level == 0 ? 1 : 0) + count_bnodes(bt, bt[i].left, level + 1) + count_bnodes(bt, bt[i].right, level + 1);
+        }
+
+        // ONodes OPacker::pack creates for the subtree at BTNode i (two levels per node).
+        size_t count_onodes(const std::vector<BTNode>& bt, int32_t i, int level = 0) {
+            if (bt[i].leaf) return 0;
+            if (level == 1) return count_onodes(bt, bt[i].left, 0) + count_onodes(bt, bt[i].right, 0);
+            return 1 + count_onodes(bt, bt[i].left, 1) + count_onodes(bt, bt[i].right, 1);
+        }
 
         // Largest category a slot's set can contain + 1 (sets never reach kInvalidCat).
         uint64_t category_bound(uint8_t kind, uint64_t payload) {
@@ -549,6 +573,7 @@ namespace lignum {
         }
         auto sym = std::make_shared<SymForest>();
         sym->trees.reserve(f.n_trees);
+        sym->leaves.reserve(model.n_leaves);  // a symmetric forest has every leaf value once
         int max_depth = 0;
         for (size_t t = 0; t < f.n_trees; t++) {
             SymCollector col{model, f, {}, {}, {}, -1, 0, 1};
@@ -571,14 +596,18 @@ namespace lignum {
             sym->trees.push_back(st);
             max_depth = std::max(max_depth, col.leaf_depth);
         }
-        return max_depth >= 2 ? sym : nullptr;
+        if (max_depth < 2) return nullptr;
+        sym->slots.shrink_to_fit();
+        return sym;
     }
 
     std::shared_ptr<const BinnedForest> build_binned(const Model& model) {
         // miter oblique / CTR trees are always double precision.
         if ((model.n_oblique > 0 || model.n_ctr_tables > 0) && model.float32) return nullptr;
         Unpacker unpacker(model);
-        unpacker.nodes.reserve(model.n_nodes * 3 + model.n_leaves);
+        size_t n_bt = 0;
+        for (size_t t = 0; t < model.n_offsets; t++) n_bt += unpacker.count(model.tree_offsets[t]);
+        unpacker.nodes.reserve(n_bt);
         std::vector<int32_t> bt_roots;
         bt_roots.reserve(model.n_offsets);
         for (size_t t = 0; t < model.n_offsets; t++) bt_roots.push_back(unpacker.from_ref(model.tree_offsets[t]));
@@ -591,7 +620,16 @@ namespace lignum {
         std::unordered_map<uint32_t, uint16_t> q16_map;
         std::vector<std::vector<double>> cuts;
         auto forest = std::make_shared<BinnedStorage>();
-        forest->nodes.reserve(model.n_nodes);
+        {
+            size_t n_bnodes = 0, n_onodes = 0;
+            for (size_t t = 0; t < bt_roots.size(); t++) {
+                const bool oblique = model.tree_kinds && (model.tree_kinds[t] & tree_kind::Oblique) != 0;
+                if (oblique) n_onodes += count_onodes(bt, bt_roots[t]);
+                else         n_bnodes += count_bnodes(bt, bt_roots[t]);
+            }
+            forest->nodes.reserve(n_bnodes);
+            forest->onodes.reserve(n_onodes);
+        }
         forest->roots.reserve(model.n_offsets);
         forest->tree_kind.reserve(model.n_offsets);
         std::vector<bool> zero_feature;

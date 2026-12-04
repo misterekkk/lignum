@@ -24,6 +24,12 @@ namespace lignum {
                 uint8_t tree_kind = 0;     // tree_kind bits of the tree being built
             };
 
+            // Final sizes of the vectors build_knode fills, so they are allocated once (no slack).
+            struct Sizes {
+                size_t k_nodes = 0, leaf_values = 0, oblique_splits = 0;
+            };
+            static void count_knode(const TempBinNode* node, Sizes& sizes);
+
             static int32_t process_leaf(TempBinNode* node, VectorData& data);
             static void fill_slot(KNode& kn, int slot, const TempBinNode* split, VectorData& data, BuildStats& stats);
             static void fill_categorical(KNode& kn, int slot, const TempBinNode* split, VectorData& data);

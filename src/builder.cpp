@@ -30,6 +30,13 @@ namespace lignum {
         auto data = std::make_shared<VectorData>();
         BuildStats stats;
         data->cat_bitsets.assign(1, 0);  // word 0 is a zero target for branch-free lookups
+        Sizes sizes;
+        for (const auto& root : temp_forest) count_knode(root.get(), sizes);
+        data->k_nodes.reserve(sizes.k_nodes);
+        data->leaf_values.reserve(sizes.leaf_values);
+        data->oblique_splits.reserve(sizes.oblique_splits);
+        data->tree_offsets.reserve(temp_forest.size());
+        data->tree_kinds.reserve(temp_forest.size());
         for (const auto& root : temp_forest) {
             stats.tree_kind = tree_kind::Numeric;
             data->tree_offsets.push_back(build_knode(root.get(), *data, stats));
@@ -126,6 +133,27 @@ namespace lignum {
         }
 
         return model;
+    }
+
+    // Mirrors build_knode: one KNode per split whose children are packed below it, every leaf's
+    // values once, one ObliqueSplit per oblique split.
+    void Builder::count_knode(const TempBinNode* node, Sizes& sizes) {
+        auto leaf = [&](const TempBinNode* n) { sizes.leaf_values += n->leaf_vector.empty() ? 1 : n->leaf_vector.size(); };
+        if (node->is_leaf) {
+            leaf(node);
+            return;
+        }
+        sizes.k_nodes++;
+        if (node->oblique) sizes.oblique_splits++;
+        for (const TempBinNode* side : {node->left.get(), node->right.get()}) {
+            if (side->is_leaf) {
+                leaf(side);
+                continue;
+            }
+            if (side->oblique) sizes.oblique_splits++;
+            count_knode(side->left.get(), sizes);
+            count_knode(side->right.get(), sizes);
+        }
     }
 
     int32_t Builder::process_leaf(TempBinNode* node, VectorData& data) {
