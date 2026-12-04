@@ -246,9 +246,6 @@ namespace lignum {
             std::shared_ptr<const BinnedForest> binned;  // binned kernel for batches; null when disabled or unsupported
             std::shared_ptr<const CompiledForest> compiled;  // experimental: trees compiled to native code (needs binned)
             size_t compiled_min_rows = 0;  // batches with fewer rows use the interpreter even when compiled
-            // Internal, set on a copy by predict_raw_from / predict_columns_raw_from: the kernels start
-            // each row from the margins already in the output instead of the base scores.
-            bool margins_from_out = false;
             std::shared_ptr<const ObliviousForest> oblivious;  // CatBoost model: predicted by its own kernel, no KNodes
 
             Model() = default;

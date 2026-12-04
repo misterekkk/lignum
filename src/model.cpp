@@ -526,8 +526,8 @@ namespace lignum {
         template <typename Acc, bool Mixed, bool Multi, bool Extended = false>
         class Kernel {
             public:
-                Kernel(const Model& model, const double* X, size_t n_features, bool raw_score)
-                    : m_(model), X_(X), n_features_(n_features), raw_score_(raw_score) {}
+                Kernel(const Model& model, const double* X, size_t n_features, bool raw_score, bool margins_from_out = false)
+                    : m_(model), X_(X), n_features_(n_features), raw_score_(raw_score), margins_from_out_(margins_from_out) {}
 
                 // Rows [i_begin, i_end): base scores, all trees in tiles of T_BLOCK, transform.
                 void predict_rows(size_t i_begin, size_t i_end, double* LIGNUM_RESTRICT out) const {
@@ -543,7 +543,7 @@ namespace lignum {
                         } else {
                             dst = &out[i_begin * K];
                         }
-                        if (!m_.margins_from_out) {
+                        if (!margins_from_out_) {
                             for (size_t r = 0; r < count; r++) {
                                 for (size_t c = 0; c < K; c++) dst[r * K + c] = static_cast<double>(static_cast<Acc>(m_.base_scores[c]));
                             }
@@ -561,7 +561,7 @@ namespace lignum {
                             finish(i_begin, i_end, out);
                         }
                     } else {
-                        if (!m_.margins_from_out) {
+                        if (!margins_from_out_) {
                             const double base = static_cast<double>(static_cast<Acc>(m_.base_scores[0]));
                             for (size_t i = i_begin; i < i_end; i++) out[i] = base;
                         }
@@ -582,6 +582,7 @@ namespace lignum {
                 const double* X_;
                 size_t n_features_;
                 bool raw_score_;
+                bool margins_from_out_;
 
                 // Union of the kinds of trees [t, t + count): their traversal must handle all of them.
                 static LIGNUM_INLINE uint8_t kind_of(const uint8_t* kinds, size_t t, size_t count) {
@@ -805,8 +806,8 @@ namespace lignum {
 
         template <typename Acc, bool Mixed, bool Multi, bool Extended = false>
         void run(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
-                 int n_jobs, Strategy strategy, bool raw_score) {
-            const Kernel<Acc, Mixed, Multi, Extended> kernel(model, X, n_features, raw_score);
+                 int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out) {
+            const Kernel<Acc, Mixed, Multi, Extended> kernel(model, X, n_features, raw_score, margins_from_out);
             const int n_threads = resolve_threads(n_jobs);
             if (strategy == Strategy::Auto) strategy = choose_strategy(n_samples, n_threads);
 
@@ -818,21 +819,21 @@ namespace lignum {
 
         template <typename Acc, bool Mixed, bool Extended = false>
         void run_outputs(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
-                         int n_jobs, Strategy strategy, bool raw_score) {
-            if (model.n_outputs > 1) run<Acc, Mixed, true, Extended>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score);
-            else                     run<Acc, Mixed, false, Extended>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score);
+                         int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out) {
+            if (model.n_outputs > 1) run<Acc, Mixed, true, Extended>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
+            else                     run<Acc, Mixed, false, Extended>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
         }
 
         void run_any(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
-                     int n_jobs, Strategy strategy, bool raw_score) {
+                     int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out) {
             if (model.n_oblique > 0 || model.n_ctr_tables > 0) {
-                run_outputs<double, true, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score);
+                run_outputs<double, true, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
             } else if (model.float32) {
-                if (model.has_special_trees) run_outputs<float, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score);
-                else                        run_outputs<float, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score);
+                if (model.has_special_trees) run_outputs<float, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
+                else                         run_outputs<float, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
             } else {
-                if (model.has_special_trees) run_outputs<double, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score);
-                else                        run_outputs<double, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score);
+                if (model.has_special_trees) run_outputs<double, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
+                else                         run_outputs<double, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
             }
         }
 
@@ -1306,10 +1307,11 @@ namespace lignum {
         // Initializes the per-row margin buffer for a block with base_scores.
         template <typename Acc, bool Multi>
         LIGNUM_INLINE double* prepare_block_dst(const Model& m, size_t i_begin, size_t count, bool argmax,
-                                                double* LIGNUM_RESTRICT out, double* LIGNUM_RESTRICT margins_buf) {
+                                                bool margins_from_out, double* LIGNUM_RESTRICT out,
+                                                double* LIGNUM_RESTRICT margins_buf) {
             const size_t K = Multi ? m.n_outputs : 1;
             double* LIGNUM_RESTRICT dst = (Multi && argmax) ? margins_buf : &out[i_begin * K];
-            if (m.margins_from_out) return dst;  // predict_raw_from: start from the caller's margins
+            if (margins_from_out) return dst;  // predict_raw_from: start from the caller's margins
             for (size_t r = 0; r < count; r++) {
                 for (size_t c = 0; c < K; c++) dst[r * K + c] = static_cast<double>(static_cast<Acc>(m.base_scores[c]));
             }
@@ -1339,8 +1341,10 @@ namespace lignum {
         class CompiledKernel {
             public:
                 CompiledKernel(const Model& model, const BinnedForest& forest, const CompiledForest& compiled,
-                               const double* X, size_t n_features, bool raw_score, const ColumnSource* columns = nullptr)
-                    : m_(model), f_(forest), compiled_(compiled), columns_(columns), X_(X), n_features_(n_features), raw_score_(raw_score) {}
+                               const double* X, size_t n_features, bool raw_score, bool margins_from_out,
+                               const ColumnSource* columns = nullptr)
+                    : m_(model), f_(forest), compiled_(compiled), columns_(columns), X_(X), n_features_(n_features),
+                      raw_score_(raw_score), margins_from_out_(margins_from_out) {}
 
                 void predict_rows(size_t i_begin, size_t i_end, double* LIGNUM_RESTRICT out) const {
                     const size_t count = i_end - i_begin;
@@ -1376,12 +1380,12 @@ namespace lignum {
                         if (argmax) {
                             thread_local std::vector<double> block_margins;
                             block_margins.resize(count * m_.n_outputs);
-                            dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, true, out, block_margins.data());
+                            dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, true, margins_from_out_, out, block_margins.data());
                         } else {
-                            dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, false, out, nullptr);
+                            dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, false, margins_from_out_, out, nullptr);
                         }
                     } else {
-                        dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, argmax, out, nullptr);
+                        dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, argmax, margins_from_out_, out, nullptr);
                     }
                     // Compiled trees: blocks in model order, each adding its trees to every row.
                     for (const auto block : compiled_.blocks) block(codes, decisions, count, dst);
@@ -1396,6 +1400,7 @@ namespace lignum {
                 const double* X_;
                 size_t n_features_;
                 bool raw_score_;
+                bool margins_from_out_;
         };
 
         template <typename Acc, bool Mixed, bool Multi, typename CodeT = uint16_t>
@@ -1403,8 +1408,10 @@ namespace lignum {
             public:
                 // columns: columnar input to bin instead of the row-major X (then X is null).
                 BinnedKernel(const Model& model, const BinnedForest& forest, const double* X,
-                             size_t n_features, bool raw_score, const ColumnSource* columns = nullptr)
-                    : m_(model), f_(forest), columns_(columns), X_(X), n_features_(n_features), raw_score_(raw_score) {}
+                             size_t n_features, bool raw_score, bool margins_from_out,
+                             const ColumnSource* columns = nullptr)
+                    : m_(model), f_(forest), columns_(columns), X_(X), n_features_(n_features),
+                      raw_score_(raw_score), margins_from_out_(margins_from_out) {}
 
                 void predict_rows(size_t i_begin, size_t i_end, double* LIGNUM_RESTRICT out) const {
                     const size_t count = i_end - i_begin;
@@ -1424,12 +1431,12 @@ namespace lignum {
                         if (argmax) {
                             thread_local std::vector<double> block_margins;
                             block_margins.resize(count * m_.n_outputs);
-                            dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, true, out, block_margins.data());
+                            dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, true, margins_from_out_, out, block_margins.data());
                         } else {
-                            dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, false, out, nullptr);
+                            dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, false, margins_from_out_, out, nullptr);
                         }
                     } else {
-                        dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, argmax, out, nullptr);
+                        dst = prepare_block_dst<Acc, Multi>(m_, i_begin, count, argmax, margins_from_out_, out, nullptr);
                     }
                     for (size_t t_start = 0; t_start < f_.n_trees; t_start += T_BLOCK) {
                         accumulate(codes, nd, decisions, nw, count, t_start, std::min(t_start + T_BLOCK, f_.n_trees), dst);
@@ -1444,6 +1451,7 @@ namespace lignum {
                 const double* X_;
                 size_t n_features_;
                 bool raw_score_;
+                bool margins_from_out_;
 
                 // Adds a leaf to the running sum of local row r's output for tree t, in model order.
                 LIGNUM_INLINE void add(double* LIGNUM_RESTRICT dst, size_t r, size_t t, int32_t node) const {
@@ -1651,8 +1659,10 @@ namespace lignum {
         class ObliqueBinnedKernel {
             public:
                 ObliqueBinnedKernel(const Model& model, const BinnedForest& forest, const double* X,
-                                    size_t n_features, bool raw_score, const ColumnSource* columns = nullptr)
-                    : m_(model), f_(forest), columns_(columns), X_(X), n_features_(n_features), raw_score_(raw_score) {}
+                                    size_t n_features, bool raw_score, bool margins_from_out,
+                                    const ColumnSource* columns = nullptr)
+                    : m_(model), f_(forest), columns_(columns), X_(X), n_features_(n_features),
+                      raw_score_(raw_score), margins_from_out_(margins_from_out) {}
 
                 void predict_rows(size_t i_begin, size_t i_end, double* LIGNUM_RESTRICT out) const {
                     const size_t count = i_end - i_begin;
@@ -1672,12 +1682,12 @@ namespace lignum {
                         if (argmax) {
                             thread_local std::vector<double> block_margins;
                             block_margins.resize(count * m_.n_outputs);
-                            dst = prepare_block_dst<double, true>(m_, i_begin, count, true, out, block_margins.data());
+                            dst = prepare_block_dst<double, true>(m_, i_begin, count, true, margins_from_out_, out, block_margins.data());
                         } else {
-                            dst = prepare_block_dst<double, true>(m_, i_begin, count, false, out, nullptr);
+                            dst = prepare_block_dst<double, true>(m_, i_begin, count, false, margins_from_out_, out, nullptr);
                         }
                     } else {
-                        dst = prepare_block_dst<double, false>(m_, i_begin, count, argmax, out, nullptr);
+                        dst = prepare_block_dst<double, false>(m_, i_begin, count, argmax, margins_from_out_, out, nullptr);
                     }
                     for (size_t t_start = 0; t_start < f_.n_trees; t_start += T_BLOCK) {
                         accumulate(codes, stride, decisions, nw, count, t_start, std::min(t_start + T_BLOCK, f_.n_trees), dst);
@@ -1692,6 +1702,7 @@ namespace lignum {
                 const double* X_;
                 size_t n_features_;
                 bool raw_score_;
+                bool margins_from_out_;
 
                 LIGNUM_INLINE void add(double* LIGNUM_RESTRICT dst, size_t r, size_t t, int32_t node) const {
                     if constexpr (Multi) {
@@ -1779,9 +1790,10 @@ namespace lignum {
         class SymBinnedKernel {
             public:
                 SymBinnedKernel(const Model& model, const BinnedForest& forest, const double* X,
-                                size_t n_features, bool raw_score, const ColumnSource* columns = nullptr)
+                                size_t n_features, bool raw_score, bool margins_from_out,
+                                const ColumnSource* columns = nullptr)
                     : m_(model), f_(forest), sym_(*forest.sym), columns_(columns), X_(X),
-                      n_features_(n_features), raw_score_(raw_score) {}
+                      n_features_(n_features), raw_score_(raw_score), margins_from_out_(margins_from_out) {}
 
                 void predict_rows(size_t i_begin, size_t i_end, double* LIGNUM_RESTRICT out) const {
                     const size_t count = i_end - i_begin;
@@ -1801,12 +1813,12 @@ namespace lignum {
                         if (argmax) {
                             thread_local std::vector<double> block_margins;
                             block_margins.resize(count * m_.n_outputs);
-                            dst = prepare_block_dst<double, true>(m_, i_begin, count, true, out, block_margins.data());
+                            dst = prepare_block_dst<double, true>(m_, i_begin, count, true, margins_from_out_, out, block_margins.data());
                         } else {
-                            dst = prepare_block_dst<double, true>(m_, i_begin, count, false, out, nullptr);
+                            dst = prepare_block_dst<double, true>(m_, i_begin, count, false, margins_from_out_, out, nullptr);
                         }
                     } else {
-                        dst = prepare_block_dst<double, false>(m_, i_begin, count, argmax, out, nullptr);
+                        dst = prepare_block_dst<double, false>(m_, i_begin, count, argmax, margins_from_out_, out, nullptr);
                     }
                     for (size_t t_start = 0; t_start < sym_.trees.size(); t_start += T_BLOCK) {
                         accumulate(codes, stride, decisions, nw, count, t_start, std::min(t_start + T_BLOCK, sym_.trees.size()), dst);
@@ -1822,6 +1834,7 @@ namespace lignum {
                 const double* X_;
                 size_t n_features_;
                 bool raw_score_;
+                bool margins_from_out_;
 
                 // A vector leaf (tree_output::All): K values to the row's K outputs, in class order.
                 static LIGNUM_INLINE void add_vector(double* LIGNUM_RESTRICT row_out, const double* LIGNUM_RESTRICT v, size_t K) {
@@ -1898,7 +1911,7 @@ namespace lignum {
 
         template <typename Acc, bool Mixed, bool Multi>
         void run_binned(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
-                        int n_jobs, Strategy strategy, bool raw_score, const ColumnSource* columns) {
+                        int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out, const ColumnSource* columns) {
             // Hold a local copy of compiled across the call so decompile() cannot unload it mid-run.
             const auto compiled_guard = n_samples >= model.compiled_min_rows ? get_compiled(model) : nullptr;
             const CompiledForest* compiled = compiled_guard.get();
@@ -1906,7 +1919,7 @@ namespace lignum {
             if (strategy == Strategy::Auto) strategy = choose_strategy(n_samples, n_threads);
             const BinnedForest& f = *model.binned;
             if (compiled) {
-                const CompiledKernel<Acc, Multi> kernel(model, f, *compiled, X, n_features, raw_score, columns);
+                const CompiledKernel<Acc, Multi> kernel(model, f, *compiled, X, n_features, raw_score, margins_from_out, columns);
                 const size_t per_row = f.row_codes() * sizeof(uint16_t) + f.decision_words * sizeof(uint64_t) + model.n_outputs * sizeof(double);
                 const size_t rows = std::clamp<size_t>(kCompiledChunkBytes / per_row / 4 * 4, N_BLOCK, 1 << 16);
                 if (strategy != Strategy::Serial) {
@@ -1917,20 +1930,20 @@ namespace lignum {
                 return;
             }
             if (f.sym) {
-                const SymBinnedKernel<Multi> kernel(model, f, X, n_features, raw_score, columns);
+                const SymBinnedKernel<Multi> kernel(model, f, X, n_features, raw_score, margins_from_out, columns);
                 if (strategy == Strategy::Serial) run_serial(kernel, n_samples, out);
                 else                              run_rows(kernel, n_samples, out, n_threads);
                 return;
             }
             if (f.n_onodes > 0) {
-                const ObliqueBinnedKernel<Multi> kernel(model, f, X, n_features, raw_score, columns);
+                const ObliqueBinnedKernel<Multi> kernel(model, f, X, n_features, raw_score, margins_from_out, columns);
                 if (strategy == Strategy::Serial) run_serial(kernel, n_samples, out);
                 else                              run_rows(kernel, n_samples, out, n_threads);
                 return;
             }
             auto exec = [&](auto code_tag) {
                 using CodeT = decltype(code_tag);
-                const BinnedKernel<Acc, Mixed, Multi, CodeT> kernel(model, f, X, n_features, raw_score, columns);
+                const BinnedKernel<Acc, Mixed, Multi, CodeT> kernel(model, f, X, n_features, raw_score, margins_from_out, columns);
                 if (strategy == Strategy::Serial) run_serial(kernel, n_samples, out);
                 else                              run_rows(kernel, n_samples, out, n_threads);
             };
@@ -1940,24 +1953,26 @@ namespace lignum {
 
         template <typename Acc, bool Mixed>
         void run_binned_outputs(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
-                                int n_jobs, Strategy strategy, bool raw_score, const ColumnSource* columns) {
-            if (model.n_outputs > 1) run_binned<Acc, Mixed, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, columns);
-            else                     run_binned<Acc, Mixed, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, columns);
+                                int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out,
+                                const ColumnSource* columns) {
+            if (model.n_outputs > 1) run_binned<Acc, Mixed, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out, columns);
+            else                     run_binned<Acc, Mixed, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out, columns);
         }
 
         void run_binned_any(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
-                            int n_jobs, Strategy strategy, bool raw_score, const ColumnSource* columns = nullptr) {
+                            int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out,
+                            const ColumnSource* columns = nullptr) {
             if (model.float32) {
-                if (model.has_special_trees) run_binned_outputs<float, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, columns);
-                else                         run_binned_outputs<float, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, columns);
+                if (model.has_special_trees) run_binned_outputs<float, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out, columns);
+                else                         run_binned_outputs<float, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out, columns);
             } else {
-                if (model.has_special_trees) run_binned_outputs<double, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, columns);
-                else                         run_binned_outputs<double, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, columns);
+                if (model.has_special_trees) run_binned_outputs<double, true>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out, columns);
+                else                         run_binned_outputs<double, false>(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out, columns);
             }
         }
 
         void dispatch(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
-                      int n_jobs, Strategy strategy, bool raw_score) {
+                      int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out = false) {
             if (!model.oblivious && !model.base_scores) {
                 throw std::logic_error("Model is empty (not loaded).");
             }
@@ -1976,22 +1991,27 @@ namespace lignum {
             // The binned kernel when the model has one (from LIGNUM_BINNED_MIN_ROWS rows on, by default
             // one), otherwise the direct traversal.
             const bool binned = model.binned && n_samples >= kMinRowsForBinned;
-            if (binned) run_binned_any(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score);
-            else        run_any(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score);
+            if (binned) run_binned_any(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
+            else        run_any(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
+        }
+
+        void predict_columns_impl(const Model& model, const ColumnSource& source, size_t n_rows, size_t n_columns, double* out,
+                                  bool raw_score, int n_jobs, Strategy strategy, bool margins_from_out) {
+            if (!model.oblivious && !model.base_scores) throw std::logic_error("Model is empty (not loaded).");
+            if (!model.binned) throw std::logic_error("predict_columns needs the binned kernel.");
+            if (n_columns < model.n_features) {
+                throw std::invalid_argument("Input has " + std::to_string(n_columns) + " features, but the model requires at least " +
+                                            std::to_string(model.n_features) + ".");
+            }
+            if (n_rows == 0) return;
+            run_binned_any(model, nullptr, n_rows, n_columns, out, n_jobs, strategy, raw_score, margins_from_out, &source);
         }
 
     } // namespace
 
     void predict_columns(const Model& model, const ColumnSource& source, size_t n_rows, size_t n_columns, double* out,
                          bool raw_score, int n_jobs, Strategy strategy) {
-        if (!model.oblivious && !model.base_scores) throw std::logic_error("Model is empty (not loaded).");
-        if (!model.binned) throw std::logic_error("predict_columns needs the binned kernel.");
-        if (n_columns < model.n_features) {
-            throw std::invalid_argument("Input has " + std::to_string(n_columns) + " features, but the model requires at least " +
-                                        std::to_string(model.n_features) + ".");
-        }
-        if (n_rows == 0) return;
-        run_binned_any(model, nullptr, n_rows, n_columns, out, n_jobs, strategy, raw_score, &source);
+        predict_columns_impl(model, source, n_rows, n_columns, out, raw_score, n_jobs, strategy, false);
     }
 
     void Model::predict(const double* LIGNUM_RESTRICT X, size_t n_samples, size_t n_features, double* LIGNUM_RESTRICT out_preds,
@@ -2007,17 +2027,13 @@ namespace lignum {
     void Model::predict_raw_from(const double* LIGNUM_RESTRICT X, size_t n_samples, size_t n_features, double* LIGNUM_RESTRICT inout,
                                  int n_jobs, Strategy strategy) const {
         if (oblivious) throw std::invalid_argument("predict_raw_from does not support CatBoost models.");
-        Model from = *this;
-        from.margins_from_out = true;
-        dispatch(from, X, n_samples, n_features, inout, n_jobs, strategy, true);
+        dispatch(*this, X, n_samples, n_features, inout, n_jobs, strategy, true, true);
     }
 
     void predict_columns_raw_from(const Model& model, const ColumnSource& source, size_t n_rows, size_t n_columns,
                                   double* inout, int n_jobs, Strategy strategy) {
         if (model.oblivious) throw std::invalid_argument("predict_columns_raw_from does not support CatBoost models.");
-        Model from = model;
-        from.margins_from_out = true;
-        predict_columns(from, source, n_rows, n_columns, inout, true, n_jobs, strategy);
+        predict_columns_impl(model, source, n_rows, n_columns, inout, true, n_jobs, strategy, true);
     }
 
     size_t Model::n_trees() const {
