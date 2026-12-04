@@ -422,8 +422,12 @@ TEST(Fuzz, CorruptedVectorLeafBinaryFilesAreRejectedOrSafe) {
     vt.nodes.resize(3);
     vt.nodes[0].kind = lignum::ir::Node::Kind::Oblique;
     vt.nodes[0].oblique.k = 2;
-    vt.nodes[0].oblique.features = {0, 1, 0};
-    vt.nodes[0].oblique.weights = {3, -2, 0};
+    vt.nodes[0].oblique.features[0] = 0;
+    vt.nodes[0].oblique.features[1] = 1;
+    vt.nodes[0].oblique.features[2] = 0;
+    vt.nodes[0].oblique.weights[0] = 3;
+    vt.nodes[0].oblique.weights[1] = -2;
+    vt.nodes[0].oblique.weights[2] = 0;
     vt.nodes[0].oblique.threshold = 10;
     vt.nodes[0].left = 1;
     vt.nodes[0].right = 2;

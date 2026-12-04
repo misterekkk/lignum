@@ -335,7 +335,7 @@ TEST(PredictRawFrom, ConcurrentWithCompileAndDecompile) {
     std::thread compiler([&] {
         for (int iter = 0; !stop.load(std::memory_order_relaxed); iter++) {
             if (iter & 1) lignum::set_compiled(m, compiled);
-            else          lignum::decompile(m);
+            else          lignum::set_compiled(m, nullptr);
             std::this_thread::yield();
         }
     });
@@ -358,7 +358,7 @@ TEST(PredictRawFrom, ConcurrentWithCompileAndDecompile) {
     for (auto& t : readers) t.join();
     stop.store(true, std::memory_order_relaxed);
     compiler.join();
-    lignum::decompile(m);
+    lignum::set_compiled(m, nullptr);
 }
 
 namespace {
@@ -430,7 +430,7 @@ struct BinLayout {
         const uint64_t bc = bin_get<uint64_t>(b, pos + 24);
         const uint64_t bcf = bin_get<uint64_t>(b, pos + 32);
         const uint64_t btw = bin_get<uint64_t>(b, pos + 40);
-        const uint64_t bq16 = bin_get<uint64_t>(b, pos + 52);
+        const uint32_t bq16 = bin_get<uint32_t>(b, pos + 52);
         pos += 64;
         bnodes = pos;
         pos += bin_align64(bn * 64);
