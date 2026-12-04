@@ -1403,7 +1403,15 @@ namespace lignum {
                 bool margins_from_out_;
         };
 
-        template <typename Acc, bool Mixed, bool Multi, typename CodeT = uint16_t>
+        bool has_vector_leaves(const Model& m) {
+            if (m.n_outputs <= 1 || !m.tree_outputs) return false;
+            for (size_t t = 0; t < m.n_offsets; t++) {
+                if (m.tree_outputs[t] == tree_output::All) return true;
+            }
+            return false;
+        }
+
+        template <typename Acc, bool Mixed, bool Multi, typename CodeT = uint16_t, bool VectorLeaves = false>
         class BinnedKernel {
             public:
                 // columns: columnar input to bin instead of the row-major X (then X is null).
@@ -1453,12 +1461,33 @@ namespace lignum {
                 bool raw_score_;
                 bool margins_from_out_;
 
-                // Adds a leaf to the running sum of local row r's output for tree t, in model order.
+                // Adds a scalar leaf to the running sum of local row r's output, in model order.
+                LIGNUM_INLINE void add_scalar(double* LIGNUM_RESTRICT dst, size_t r, uint16_t output, int32_t node) const {
+                    const size_t slot = Multi ? r * m_.n_outputs + output : r;
+                    dst[slot] = static_cast<double>(static_cast<Acc>(dst[slot]) + static_cast<Acc>(leaf_value(m_.leaf_values, node)));
+                }
+
+                // Adds a vector leaf (K consecutive values) to local row r's outputs, in model order.
+                void add_vector(double* LIGNUM_RESTRICT dst, size_t r, int32_t node) const {
+                    const size_t K = m_.n_outputs;
+                    double* LIGNUM_RESTRICT row_out = &dst[r * K];
+                    const double* LIGNUM_RESTRICT v = &m_.leaf_values[(-node) - 1];
+                    for (size_t k = 0; k < K; k++) {
+                        row_out[k] = static_cast<double>(static_cast<Acc>(row_out[k]) + static_cast<Acc>(v[k]));
+                    }
+                }
+
+                // Adds a leaf to local row r's output(s) for tree t; compiled out of scalar builds.
                 LIGNUM_INLINE void add(double* LIGNUM_RESTRICT dst, size_t r, size_t t, int32_t node) const {
-                    if constexpr (Multi) {
-                        add_leaf<Acc>(&dst[r * m_.n_outputs], m_.n_outputs, m_.tree_outputs[t], m_.leaf_values, node);
+                    if constexpr (Multi && VectorLeaves) {
+                        const uint16_t output = m_.tree_outputs[t];
+                        if (output == tree_output::All) {
+                            add_vector(dst, r, node);
+                            return;
+                        }
+                        add_scalar(dst, r, output, node);
                     } else {
-                        dst[r] = static_cast<double>(static_cast<Acc>(dst[r]) + static_cast<Acc>(leaf_value(m_.leaf_values, node)));
+                        add_scalar(dst, r, Multi ? m_.tree_outputs[t] : 0, node);
                     }
                 }
 
@@ -1483,8 +1512,23 @@ namespace lignum {
                                     with_kind<Mixed>(Mixed ? kinds[t] : 0, [&](auto K) LIGNUM_LAMBDA_INLINE {
                                         bwalk8<decltype(K)::value>(nodes, roots[t], r, n0, n1, n2, n3, n4, n5, n6, n7);
                                     });
-                                    add(dst, i, t, n0);     add(dst, i + 1, t, n1); add(dst, i + 2, t, n2); add(dst, i + 3, t, n3);
-                                    add(dst, i + 4, t, n4); add(dst, i + 5, t, n5); add(dst, i + 6, t, n6); add(dst, i + 7, t, n7);
+                                    if constexpr (VectorLeaves) {
+                                        const uint16_t output = m_.tree_outputs[t];
+                                        if (output == tree_output::All) {
+                                            add_vector(dst, i, n0);     add_vector(dst, i + 1, n1);
+                                            add_vector(dst, i + 2, n2); add_vector(dst, i + 3, n3);
+                                            add_vector(dst, i + 4, n4); add_vector(dst, i + 5, n5);
+                                            add_vector(dst, i + 6, n6); add_vector(dst, i + 7, n7);
+                                        } else {
+                                            add_scalar(dst, i, output, n0);     add_scalar(dst, i + 1, output, n1);
+                                            add_scalar(dst, i + 2, output, n2); add_scalar(dst, i + 3, output, n3);
+                                            add_scalar(dst, i + 4, output, n4); add_scalar(dst, i + 5, output, n5);
+                                            add_scalar(dst, i + 6, output, n6); add_scalar(dst, i + 7, output, n7);
+                                        }
+                                    } else {
+                                        add(dst, i, t, n0);     add(dst, i + 1, t, n1); add(dst, i + 2, t, n2); add(dst, i + 3, t, n3);
+                                        add(dst, i + 4, t, n4); add(dst, i + 5, t, n5); add(dst, i + 6, t, n6); add(dst, i + 7, t, n7);
+                                    }
                                 }
                             } else {
                                 Acc sum0 = static_cast<Acc>(dst[i]),     sum1 = static_cast<Acc>(dst[i + 1]);
@@ -1522,10 +1566,21 @@ namespace lignum {
                                 with_kind<Mixed>(Mixed ? kinds[t] : 0, [&](auto K) LIGNUM_LAMBDA_INLINE {
                                     bwalk4<decltype(K)::value>(nodes, roots[t], r, n0, n1, n2, n3);
                                 });
-                                add(dst, i, t, n0);
-                                add(dst, i + 1, t, n1);
-                                add(dst, i + 2, t, n2);
-                                add(dst, i + 3, t, n3);
+                                if constexpr (VectorLeaves) {
+                                    const uint16_t output = m_.tree_outputs[t];
+                                    if (output == tree_output::All) {
+                                        add_vector(dst, i, n0);     add_vector(dst, i + 1, n1);
+                                        add_vector(dst, i + 2, n2); add_vector(dst, i + 3, n3);
+                                    } else {
+                                        add_scalar(dst, i, output, n0);     add_scalar(dst, i + 1, output, n1);
+                                        add_scalar(dst, i + 2, output, n2); add_scalar(dst, i + 3, output, n3);
+                                    }
+                                } else {
+                                    add(dst, i, t, n0);
+                                    add(dst, i + 1, t, n1);
+                                    add(dst, i + 2, t, n2);
+                                    add(dst, i + 3, t, n3);
+                                }
                             }
                         } else {
                             Acc sum0 = static_cast<Acc>(dst[i]);
@@ -1941,14 +1996,22 @@ namespace lignum {
                 else                              run_rows(kernel, n_samples, out, n_threads);
                 return;
             }
-            auto exec = [&](auto code_tag) {
+            auto exec = [&](auto code_tag, auto vec_tag) {
                 using CodeT = decltype(code_tag);
-                const BinnedKernel<Acc, Mixed, Multi, CodeT> kernel(model, f, X, n_features, raw_score, margins_from_out, columns);
+                constexpr bool VectorLeaves = decltype(vec_tag)::value;
+                const BinnedKernel<Acc, Mixed, Multi, CodeT, VectorLeaves> kernel(model, f, X, n_features, raw_score, margins_from_out, columns);
                 if (strategy == Strategy::Serial) run_serial(kernel, n_samples, out);
                 else                              run_rows(kernel, n_samples, out, n_threads);
             };
-            if (f.fits_u8_codes) exec(uint8_t{});
-            else                 exec(uint16_t{});
+            if constexpr (Multi) {
+                if (has_vector_leaves(model)) {
+                    if (f.fits_u8_codes) exec(uint8_t{}, std::true_type{});
+                    else                 exec(uint16_t{}, std::true_type{});
+                    return;
+                }
+            }
+            if (f.fits_u8_codes) exec(uint8_t{}, std::false_type{});
+            else                 exec(uint16_t{}, std::false_type{});
         }
 
         template <typename Acc, bool Mixed>
