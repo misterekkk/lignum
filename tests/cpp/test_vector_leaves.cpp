@@ -423,23 +423,25 @@ struct BinLayout {
             pos += bin_align64(n_ctr_tbl * sizeof(lignum::CtrTableHeader)) + bin_align64(n_ctr_keys * 8) +
                    bin_align64(n_ctr_slots * 4) + bin_align64(n_ctr_vals * 4);
         }
-        binned_header = pos;
-        const uint64_t bn = bin_get<uint64_t>(b, pos);
-        const uint64_t bt = bin_get<uint64_t>(b, pos + 8);
-        const uint64_t bf = bin_get<uint64_t>(b, pos + 16);
-        const uint64_t bc = bin_get<uint64_t>(b, pos + 24);
-        const uint64_t bcf = bin_get<uint64_t>(b, pos + 32);
-        const uint64_t btw = bin_get<uint64_t>(b, pos + 40);
-        const uint32_t bq16 = bin_get<uint32_t>(b, pos + 52);
-        pos += 64;
-        bnodes = pos;
-        pos += bin_align64(bn * 64);
-        broots = pos;
-        pos += bin_align64(bt * 4) + bin_align64(bt) + bin_align64(bf * 4) + bin_align64(bf) +
-               bin_align64(bf * 2) + bin_align64((bf + 1) * 4) + bin_align64(bc * 8) +
-               bin_align64(bcf * sizeof(lignum::BinnedCatFeature)) + bin_align64(btw * 8) +
-               bin_align64(bq16 * 4);
-        onodes = pos;
+        if ((static_cast<uint8_t>(b[11]) & 0x04) != 0) {
+            binned_header = pos;
+            const uint64_t bn = bin_get<uint64_t>(b, pos);
+            const uint64_t bt = bin_get<uint64_t>(b, pos + 8);
+            const uint64_t bf = bin_get<uint64_t>(b, pos + 16);
+            const uint64_t bc = bin_get<uint64_t>(b, pos + 24);
+            const uint64_t bcf = bin_get<uint64_t>(b, pos + 32);
+            const uint64_t btw = bin_get<uint64_t>(b, pos + 40);
+            const uint32_t bq16 = bin_get<uint32_t>(b, pos + 52);
+            pos += 64;
+            bnodes = pos;
+            pos += bin_align64(bn * 64);
+            broots = pos;
+            pos += bin_align64(bt * 4) + bin_align64(bt) + bin_align64(bf * 4) + bin_align64(bf) +
+                   bin_align64(bf * 2) + bin_align64((bf + 1) * 4) + bin_align64(bc * 8) +
+                   bin_align64(bcf * sizeof(lignum::BinnedCatFeature)) + bin_align64(btw * 8) +
+                   bin_align64(bq16 * 4);
+            onodes = pos;
+        }
     }
 };
 
