@@ -696,6 +696,12 @@ namespace lignum {
                 model.ctr_values = ext.n_ctr_values ? reinterpret_cast<const float*>(binary_data->data + offset) : nullptr;
                 offset += align(ext.n_ctr_values * sizeof(float));
             }
+        } else if (model.n_outputs > 1) {
+            for (size_t t = 0; t < model.n_offsets; t++) {
+                if (model.tree_outputs[t] == tree_output::All) {
+                    throw std::runtime_error("Invalid model file: vector leaves require binary format 0.10 or later.");
+                }
+            }
         }
 
         std::shared_ptr<BinnedForest> binned_mut;
