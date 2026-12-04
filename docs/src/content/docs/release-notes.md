@@ -8,6 +8,40 @@ description: What changed in each lignum version.
 Versions follow [Semantic Versioning](https://semver.org/); before 1.0, minor versions may
 change the API. Install a specific version with `pip install pylignum==<version>`.
 
+## [0.6.0] — 2026-12-04
+
+### Added
+
+- **Vector leaves (`tree_output::All`)** across `ir::Forest`, KNode, binned, symmetric, and
+  compiled kernels, as well as binary format 0.10 (`ExtensionHeader::n_leaf_widths`). A single
+  shared-structure multiclass tree adds `n_outputs` consecutive values per leaf to all K class
+  margins in one traversal. `Model::total_leaves()` counts each vector leaf as one leaf.
+- **`Model::predict_raw_from` and `lignum::predict_columns_raw_from`**: add tree margins onto
+  caller-supplied margins in `inout` without re-adding `base_scores`.
+- **Oblivious trees in `ir::Forest`** (`ir::Tree::levels` and `ir::Tree::leaves`): a binned miter
+  forest of oblivious trees builds its symmetric kernel straight from the levels
+  (`Model::symmetric_only`), without complete trees, KNodes or ONodes; other cases expand the trees
+  first. Such models cannot be saved or compiled (`std::logic_error`). Predictions are bit-identical
+  to the complete form's. `build_model(ir::Forest&&)` frees the IR's leaves while building.
+
+### Changed
+
+- `build_model` and the binned build allocate their final vectors at their exact size (no growth
+  slack), and the symmetric kernel shares `Model::leaf_values` instead of copying the leaf table
+  when the trees' leaves are contiguous. A deep miter model's predictor is about half the size.
+
+### Fixed
+
+- Validate vector-leaf `[first, first + n_outputs)` bounds inside `BinnedForest` (BNode and
+  ONode trees) at load time before `detect_symmetric_forest` reads leaf vectors.
+- Reject `tree_output::All` in binary files older than format 0.10.
+- Key compiled leaf-table slots by `(leaf_ref, width)` so scalar and vector trees sharing an
+  offset do not alias.
+- Pass `margins_from_out` down to kernels instead of copying `Model` in `predict_raw_from` /
+  `predict_columns_raw_from`, avoiding a data race with concurrent `compile` / `decompile`.
+- Specialize `BinnedKernel` on vector leaves and hoist the per-tree `tree_output::All` check out
+  of hot row loops so scalar multiclass models keep full throughput.
+
 ## [0.5.2] — 2026-11-30
 
 ### Added
