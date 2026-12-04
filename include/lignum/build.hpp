@@ -43,6 +43,13 @@ namespace lignum {
 
         struct Tree {
             std::vector<Node> nodes;  // node 0 is the root; children must come after their parent
+            // Oblivious form (a symmetric tree as miter stores it), used when `nodes` is empty:
+            // `levels` holds the split of every level, root level first (no Leaf; left / right
+            // unused), and `leaves` the tree's 2^levels.size() leaf values (n_outputs per leaf in a
+            // vector tree). A row that goes right at level d sets bit levels.size() - 1 - d of its
+            // leaf's index. It is the complete tree whose nodes of level d all split as levels[d].
+            std::vector<Node> levels;
+            std::vector<double> leaves;
         };
 
         struct Forest {
@@ -72,6 +79,15 @@ namespace lignum {
     // Validates the forest (indices, children after parents, quantizers, CTR tables) and
     // builds a model; binned = true also prepares the binned kernel when the model supports it.
     // Throws std::invalid_argument on an invalid forest.
+    //
+    // Oblivious trees: a miter forest (binned = true) whose trees are all oblivious, of depth <= 10
+    // and at least one of depth >= 2, is built straight into the symmetric binned kernel, without
+    // KNodes (Model::symmetric_only). Every other forest builds its oblivious trees as the
+    // complete trees they stand for. Predictions are the same bit for bit either way.
     Model build_model(const ir::Forest& forest, bool binned = true);
+    // The same; the leaves of oblivious trees are released while they are copied into the model,
+    // so the forest's leaves and the model's are not held twice (`forest` is left valid but
+    // unspecified).
+    Model build_model(ir::Forest&& forest, bool binned = true);
 
 } // namespace lignum

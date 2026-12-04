@@ -247,6 +247,11 @@ namespace lignum {
             std::shared_ptr<const CompiledForest> compiled;  // experimental: trees compiled to native code (needs binned)
             size_t compiled_min_rows = 0;  // batches with fewer rows use the interpreter even when compiled
             std::shared_ptr<const ObliviousForest> oblivious;  // CatBoost model: predicted by its own kernel, no KNodes
+            // Built by build_model from oblivious trees (include/lignum/build.hpp): the trees exist
+            // only in the symmetric binned kernel (binned->sym), which predicts every batch size.
+            // No KNodes (k_nodes and tree_offsets are null, n_offsets counts the trees), so
+            // save() and the compiled mode throw std::logic_error.
+            bool symmetric_only = false;
 
             Model() = default;
 

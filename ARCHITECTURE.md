@@ -60,6 +60,19 @@ miter training library uses it directly (supports binary, regression, and multic
   level-wise symmetric (`depth <= 10`, `max_depth >= 2`), `detect_symmetric_forest` packs them into
   a `SymForest` evaluated branch-free level-by-level (including oblique, axis, categorical, and CTR
   splits, plus multiclass). All paths have matching compiled C codegen (`src/compiled.cpp`).
+  The `SymForest` reads its leaves from `Model::leaf_values` in place when every tree's leaves are
+  contiguous in index order (they are for miter's trees), and keeps its own copy only otherwise.
+- **Oblivious trees** (`ir::Tree::levels` / `ir::Tree::leaves`, `nodes` empty): one split per level
+  and `2^depth * width` leaf values, leaf index MSB-first (going right at level `d` sets bit
+  `depth - 1 - d`). When every tree of a binned `model_source::Miter` forest comes in this form with
+  `2 <= max depth <= 10`, `Builder::build_oblivious` and `build_oblivious_binned` build the
+  `SymForest` (and the decision tables) straight from the levels: no complete trees, KNodes, BNodes
+  or ONodes are ever made, so the build peak and the model are a fraction of the full form's
+  (`Model::symmetric_only`). Such a model is evaluated only by the symmetric binned kernel (also for
+  few rows); it cannot be saved (`.bin` needs KNodes) or compiled, both throw `std::logic_error`.
+  Every other case (mixed forms, `binned = false`, depth above 10, code limits of the decision
+  tables) expands the oblivious trees into complete trees first, so predictions never depend on
+  the form. `build_model(ir::Forest&&)` frees each tree's IR leaves once they are copied.
 - **Inputs of miter models with categorical features**: the kernels read miter's encoding: a
   categorical column holds the category's code in training (0..K-1, OTHER = K, MISSING = K + 1), and
   with CTR tables one more column per categorical feature, after the inputs and in feature order,

@@ -387,6 +387,10 @@ namespace lignum {
 
     void Model::save(const std::string& filepath) const {
         if (!oblivious && !base_scores) throw std::logic_error("Model is empty (not loaded).");
+        if (symmetric_only) {
+            throw std::logic_error("A model built from oblivious trees keeps them only in its symmetric kernel and cannot be "
+                                   "saved: build it from complete trees (ir::Tree::nodes) to save it.");
+        }
         if (n_outputs == 0 || n_outputs > 65535) throw std::length_error("Number of outputs exceeds binary format limit.");
 
         namespace fs = std::filesystem;

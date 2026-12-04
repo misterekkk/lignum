@@ -1901,7 +1901,7 @@ namespace lignum {
                     static constexpr uint64_t kZeroDecision = 0;
                     const SymTree* LIGNUM_RESTRICT trees = sym_.trees.data();
                     const ONodeSlot* LIGNUM_RESTRICT slots = sym_.slots.data();
-                    const double* LIGNUM_RESTRICT leaves = sym_.leaves.data();
+                    const double* LIGNUM_RESTRICT leaves = sym_.leaves;
                     const size_t K = Multi ? m_.n_outputs : 1;
                     auto row = [&](size_t r) LIGNUM_LAMBDA_INLINE {
                         return BinnedRow<uint16_t>{&codes[r * stride], nw > 0 ? &decisions[r * nw] : &kZeroDecision, f_.zero_bin};
@@ -2053,7 +2053,7 @@ namespace lignum {
 
             // The binned kernel when the model has one (from LIGNUM_BINNED_MIN_ROWS rows on, by default
             // one), otherwise the direct traversal.
-            const bool binned = model.binned && n_samples >= kMinRowsForBinned;
+            const bool binned = model.binned && (n_samples >= kMinRowsForBinned || model.symmetric_only);
             if (binned) run_binned_any(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
             else        run_any(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
         }
@@ -2105,6 +2105,11 @@ namespace lignum {
 
     size_t Model::total_leaves() const {
         if (oblivious) return oblivious->leaves.size() / std::max<size_t>(1, oblivious->dim);
+        if (symmetric_only) {
+            size_t total = 0;
+            for (const SymTree& t : binned->sym->trees) total += size_t{1} << t.depth;
+            return total;
+        }
         if (!has_vector_leaves(*this)) return n_leaves;
         // Vector trees store n_outputs doubles per leaf in leaf_values, so count logical tree
         // leaves directly from k_nodes (a collapsed grandchild pair holds the same leaf twice).

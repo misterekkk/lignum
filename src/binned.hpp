@@ -87,7 +87,13 @@ namespace lignum {
     struct SymForest {
         std::vector<SymTree> trees;
         std::vector<ONodeSlot> slots;
-        std::vector<double> leaves;
+        // Leaf values (SymTree::leaf_offset indexes them). A model whose trees keep their leaves
+        // in leaf order, one tree after another (every model build_model or a parser made), is
+        // read in place from Model::leaf_values, kept alive by `leaf_owner` (Model::data);
+        // otherwise they are copied into `own_leaves`.
+        const double* leaves = nullptr;
+        std::vector<double> own_leaves;
+        std::shared_ptr<const void> leaf_owner;
     };
 
     // A categorical split: the set encoding of KNode (slot_kind, 64-bit payload into
@@ -171,6 +177,30 @@ namespace lignum {
     // Detects when every tree in a miter model is symmetric (level-wise oblivious) of uniform
     // depth <= 10 and packs them into a compact branch-free SymForest (or returns nullptr).
     std::shared_ptr<const SymForest> detect_symmetric_forest(const Model& model, const BinnedForest& f);
+
+    // A level split of an oblivious tree as slot 0 of a KNode holds it (Builder::fill_slot).
+    struct ObliviousLevel {
+        double threshold;   // KNode::thresholds[slot]: threshold or 64-bit payload
+        uint16_t feature;   // KNode::features[slot]
+        uint8_t kind;       // slot_kind
+        uint8_t dirs;       // dir_bits
+    };
+
+    // The oblivious trees of a symmetric_only model (Builder::build_oblivious): tree t's levels are
+    // levels[level_offsets[t] .. level_offsets[t + 1]), root level first, and its leaves start at
+    // Model::leaf_values[leaf_offsets[t]].
+    struct ObliviousTrees {
+        std::vector<ObliviousLevel> levels;
+        std::vector<uint32_t> level_offsets;  // n_trees + 1
+        std::vector<size_t> leaf_offsets;     // n_trees
+    };
+
+    // The binned kernel of a model built from oblivious trees: the SymForest (its leaves read in
+    // place from Model::leaf_values) plus the dense features, cuts and decision tables its rows
+    // need, exactly as build_binned + detect_symmetric_forest make them from the complete trees.
+    // nullptr when that path would not give a SymForest (depth > 10 or below 2 everywhere, too
+    // many codes, cuts or categorical slots): build_model then builds the complete trees.
+    std::shared_ptr<const BinnedForest> build_oblivious_binned(const Model& model, const ObliviousTrees& trees);
 
     // Builds the binned form of a model, or returns nullptr when it does not fit the 16-bit codes
     // (category ids >= kInvalidCat, too many thresholds per feature, more than 65535 categorical

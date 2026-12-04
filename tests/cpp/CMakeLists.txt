@@ -12,6 +12,7 @@ add_executable(lignum_tests
     test_feature_names.cpp
     test_oblique.cpp
     test_vector_leaves.cpp
+    test_oblivious_build.cpp
 )
 
 target_link_libraries(lignum_tests PRIVATE lignum GTest::gtest_main)

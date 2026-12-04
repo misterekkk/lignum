@@ -23,31 +23,9 @@ namespace lignum {
             throw std::invalid_argument("build_model: " + what);
         }
 
-        // Children come after their parent, so the walk below always ends and every node has
-        // at most one parent (checked: a node reached twice is rejected).
-        std::unique_ptr<TempBinNode> convert(const ir::Forest& f, const ir::Tree& tree, uint32_t i,
-                                             int depth, std::vector<uint8_t>& seen, size_t width) {
-            if (depth > 1024) invalid("tree deeper than 1024 nodes");
-            if (i >= tree.nodes.size()) invalid("child index out of range");
-            if (seen[i]++) invalid("node referenced more than once");
-            const ir::Node& n = tree.nodes[i];
+        // A split node with its split fields set (no children), validated.
+        std::unique_ptr<TempBinNode> split_node(const ir::Forest& f, const ir::Node& n) {
             auto out = std::make_unique<TempBinNode>();
-            if (n.kind == ir::Node::Kind::Leaf) {
-                out->is_leaf = true;
-                if (width > 1) {
-                    if (n.values.size() != width) invalid("a leaf of a vector tree needs one value per output");
-                    for (double v : n.values) {
-                        if (!std::isfinite(v)) invalid("leaf value is not finite");
-                    }
-                    out->leaf_vector = n.values;
-                    return out;
-                }
-                if (!n.values.empty()) invalid("leaf values given in a tree with one output");
-                if (!std::isfinite(n.value)) invalid("leaf value is not finite");
-                out->threshold_or_value = n.value;
-                return out;
-            }
-            if (n.left <= i || n.right <= i) invalid("children must come after their parent");
             out->default_dir = n.default_right ? 1 : 0;
             switch (n.kind) {
                 case ir::Node::Kind::Numeric:
@@ -99,9 +77,99 @@ namespace lignum {
                 default:
                     invalid("unknown node kind");
             }
+            return out;
+        }
+
+        // A leaf: `width` values starting at `v` (a vector leaf when width > 1), validated.
+        std::unique_ptr<TempBinNode> leaf_node(const double* v, size_t width) {
+            auto out = std::make_unique<TempBinNode>();
+            out->is_leaf = true;
+            for (size_t k = 0; k < width; k++) {
+                if (!std::isfinite(v[k])) invalid("leaf value is not finite");
+            }
+            if (width > 1) out->leaf_vector.assign(v, v + width);
+            else           out->threshold_or_value = v[0];
+            return out;
+        }
+
+        // Children come after their parent, so the walk below always ends and every node has
+        // at most one parent (checked: a node reached twice is rejected).
+        std::unique_ptr<TempBinNode> convert(const ir::Forest& f, const ir::Tree& tree, uint32_t i,
+                                             int depth, std::vector<uint8_t>& seen, size_t width) {
+            if (depth > 1024) invalid("tree deeper than 1024 nodes");
+            if (i >= tree.nodes.size()) invalid("child index out of range");
+            if (seen[i]++) invalid("node referenced more than once");
+            const ir::Node& n = tree.nodes[i];
+            if (n.kind == ir::Node::Kind::Leaf) {
+                if (width > 1) {
+                    if (n.values.size() != width) invalid("a leaf of a vector tree needs one value per output");
+                    return leaf_node(n.values.data(), width);
+                }
+                if (!n.values.empty()) invalid("leaf values given in a tree with one output");
+                return leaf_node(&n.value, 1);
+            }
+            if (n.left <= i || n.right <= i) invalid("children must come after their parent");
+            auto out = split_node(f, n);
             out->left = convert(f, tree, n.left, depth + 1, seen, width);
             out->right = convert(f, tree, n.right, depth + 1, seen, width);
             return out;
+        }
+
+        // Deepest oblivious tree build_model expands into a complete tree.
+        constexpr size_t kMaxObliviousDepth = 24;
+
+        bool is_oblivious(const ir::Tree& tree) {
+            if (tree.nodes.empty()) {
+                if (tree.leaves.empty()) invalid("empty tree");
+                return true;
+            }
+            if (!tree.levels.empty() || !tree.leaves.empty()) invalid("a tree has both nodes and oblivious levels");
+            return false;
+        }
+
+        // The level splits of an oblivious tree (validated), with its leaf count checked.
+        std::vector<std::unique_ptr<TempBinNode>> oblivious_levels(const ir::Forest& f, const ir::Tree& tree, size_t width) {
+            if (tree.levels.size() > kMaxObliviousDepth) invalid("oblivious tree deeper than 24 levels");
+            if (tree.leaves.size() != (size_t{1} << tree.levels.size()) * width) {
+                invalid("an oblivious tree needs 2^depth leaves (times the outputs of a vector tree)");
+            }
+            std::vector<std::unique_ptr<TempBinNode>> levels;
+            levels.reserve(tree.levels.size());
+            for (const ir::Node& n : tree.levels) {
+                if (n.kind == ir::Node::Kind::Leaf) invalid("a level of an oblivious tree must be a split");
+                levels.push_back(split_node(f, n));
+            }
+            for (double v : tree.leaves) {
+                if (!std::isfinite(v)) invalid("leaf value is not finite");
+            }
+            return levels;
+        }
+
+        std::unique_ptr<TempBinNode> copy_split(const TempBinNode& s) {
+            auto out = std::make_unique<TempBinNode>();
+            out->threshold_or_value = s.threshold_or_value;
+            out->feature_id = s.feature_id;
+            out->default_dir = s.default_dir;
+            out->zero_is_missing = s.zero_is_missing;
+            out->categorical = s.categorical;
+            out->cat_set_goes_right = s.cat_set_goes_right;
+            out->categories = s.categories;
+            out->oblique = s.oblique;
+            out->oblique_split = s.oblique_split;
+            out->ctr = s.ctr;
+            return out;
+        }
+
+        // The complete tree an oblivious tree stands for: every node of level d splits as
+        // levels[d]; leaf `index` (its directions from the root, right = 1) holds the values at
+        // leaves[index * width].
+        std::unique_ptr<TempBinNode> expand(const std::vector<std::unique_ptr<TempBinNode>>& levels, const double* leaves,
+                                            size_t width, size_t level, size_t index) {
+            if (level == levels.size()) return leaf_node(leaves + index * width, width);
+            auto node = copy_split(*levels[level]);
+            node->left = expand(levels, leaves, width, level + 1, 2 * index);
+            node->right = expand(levels, leaves, width, level + 1, 2 * index + 1);
+            return node;
         }
 
         void populate_ctr_tables(const ir::Forest& forest, ModelInfo& info) {
@@ -149,7 +217,9 @@ namespace lignum {
 
     } // namespace
 
-    Model build_model(const ir::Forest& forest, bool binned) {
+    namespace {
+
+        Model build_impl(const ir::Forest& forest, bool binned, ir::Forest* consumable) {
         if (forest.source > model_source::Miter) invalid("unknown model source");
         const bool supported_transform = forest.transform == transform::Identity || forest.transform == transform::Sigmoid ||
                                          forest.transform == transform::Softmax || forest.transform == transform::Exp ||
@@ -205,28 +275,16 @@ namespace lignum {
             index_categories(*categories);
         }
 
-        ModelInfo info;
-        info.base_scores = base_scores;
-        info.tree_outputs = forest.tree_outputs;
-        info.transform = forest.transform;
-        info.feature_names = forest.feature_names;
-        info.objective = forest.objective;
-        populate_ctr_tables(forest, info);
-
-        std::vector<std::unique_ptr<TempBinNode>> temp;
-        temp.reserve(forest.trees.size());
-        bool any_oblique = false;
-        for (size_t t = 0; t < forest.trees.size(); t++) {
-            const ir::Tree& tree = forest.trees[t];
-            if (tree.nodes.empty()) invalid("empty tree");
-            for (const ir::Node& n : tree.nodes) any_oblique |= n.kind == ir::Node::Kind::Oblique;
-            std::vector<uint8_t> seen(tree.nodes.size(), 0);
-            const bool vector_tree = base_scores.size() > 1 && forest.tree_outputs[t] == tree_output::All;
-            temp.push_back(convert(forest, tree, 0, 0, seen, vector_tree ? base_scores.size() : 1));
-        }
-        if (any_oblique && forest.quantizers.empty()) invalid("oblique splits need quantizers");
-
-        if (any_oblique) {
+        // ModelInfo::base_scores .. CTR tables (validated), then the quantizers once the trees are.
+        auto fill_info = [&](ModelInfo& info) {
+            info.base_scores = base_scores;
+            info.tree_outputs = forest.tree_outputs;
+            info.transform = forest.transform;
+            info.feature_names = forest.feature_names;
+            info.objective = forest.objective;
+            populate_ctr_tables(forest, info);
+        };
+        auto fill_quantizers = [&](ModelInfo& info) {
             info.quantizers = forest.quantizers;
             info.quantizer_constant = forest.quantizer_constant;
             if (!forest.quantizer_knots.empty()) {
@@ -248,13 +306,77 @@ namespace lignum {
                     }
                 }
             }
-        }
+        };
+        ModelInfo info;
+        fill_info(info);
 
+        auto width_of = [&](size_t t) -> size_t {
+            return base_scores.size() > 1 && forest.tree_outputs[t] == tree_output::All ? base_scores.size() : 1;
+        };
+        // Complete trees are converted here; oblivious trees have their level splits validated and
+        // become complete trees below unless the whole forest goes straight to the symmetric kernel.
+        std::vector<std::unique_ptr<TempBinNode>> temp(forest.trees.size());
+        std::vector<Builder::ObliviousTree> oblivious;
+        bool all_oblivious = !forest.trees.empty();
+        size_t max_depth = 0;
+        bool any_oblique = false;
+        for (size_t t = 0; t < forest.trees.size(); t++) {
+            const ir::Tree& tree = forest.trees[t];
+            if (is_oblivious(tree)) {
+                if (oblivious.empty()) oblivious.resize(forest.trees.size());
+                oblivious[t].levels = oblivious_levels(forest, tree, width_of(t));
+                oblivious[t].leaves = &tree.leaves;
+                if (consumable) oblivious[t].release = &consumable->trees[t].leaves;
+                max_depth = std::max(max_depth, tree.levels.size());
+                for (const ir::Node& n : tree.levels) any_oblique |= n.kind == ir::Node::Kind::Oblique;
+                continue;
+            }
+            all_oblivious = false;
+            for (const ir::Node& n : tree.nodes) any_oblique |= n.kind == ir::Node::Kind::Oblique;
+            std::vector<uint8_t> seen(tree.nodes.size(), 0);
+            temp[t] = convert(forest, tree, 0, 0, seen, width_of(t));
+        }
+        if (any_oblique && forest.quantizers.empty()) invalid("oblique splits need quantizers");
+        if (any_oblique) fill_quantizers(info);
+
+        // Straight into the symmetric kernel under the conditions detect_symmetric_forest puts on
+        // the complete trees; build_oblivious_binned checks the rest and may still decline.
+        std::vector<double> kept_leaves;  // the leaves, when it declines after releasing the forest's
+        std::vector<size_t> kept_offsets;
+        if (binned && all_oblivious && forest.source == model_source::Miter && max_depth >= 2 && max_depth <= 10) {
+            ObliviousTrees trees;
+            Model model = Builder::build_oblivious(oblivious, info, forest.source, forest.n_features, trees);
+            model.categories = categories;
+            model.binned = build_oblivious_binned(model, trees);
+            if (model.binned) return model;
+            if (consumable) {
+                kept_leaves.assign(model.leaf_values, model.leaf_values + model.n_leaves);
+                kept_offsets = std::move(trees.leaf_offsets);
+            }
+            info = ModelInfo{};
+            fill_info(info);
+            if (any_oblique) fill_quantizers(info);
+        }
+        for (size_t t = 0; t < forest.trees.size(); t++) {
+            if (temp[t]) continue;
+            const double* leaves = kept_offsets.empty() ? oblivious[t].leaves->data() : kept_leaves.data() + kept_offsets[t];
+            temp[t] = expand(oblivious[t].levels, leaves, width_of(t), 0, 0);
+        }
         Model model = Builder::build(temp, info, forest.source, forest.n_features);
         model.categories = std::move(categories);
         validate_model(model);
         if (binned) model.binned = build_binned(model);
         return model;
+    }
+
+    } // namespace
+
+    Model build_model(const ir::Forest& forest, bool binned) {
+        return build_impl(forest, binned, nullptr);
+    }
+
+    Model build_model(ir::Forest&& forest, bool binned) {
+        return build_impl(forest, binned, &forest);
     }
 
 } // namespace lignum

@@ -407,7 +407,7 @@ namespace lignum {
                     const SymTree& st = f_.sym->trees[t];
                     const size_t base = table_values_.size();
                     const size_t n_leaves_tree = size_t{1} << st.depth;
-                    const double* tl = f_.sym->leaves.data() + st.leaf_offset;
+                    const double* tl = f_.sym->leaves + st.leaf_offset;
                     table_values_.insert(table_values_.end(), tl, tl + n_leaves_tree * width_);
                     auto add = [&](const std::string& index) {  // index of the leaf's first value
                         if (width_ == 1) {
@@ -1186,6 +1186,9 @@ namespace lignum {
         void require_compilable(const Model& model) {
             if (model.oblivious) throw std::runtime_error("CatBoost models have no compiled mode: their symmetric trees are branch-free already.");
             if (!model.binned) throw std::runtime_error("Compiled mode needs the binned kernel (load with binned=True).");
+            if (model.symmetric_only) {
+                throw std::logic_error("A model built from oblivious trees has no compiled mode: build it from complete trees.");
+            }
         }
     } // namespace
 

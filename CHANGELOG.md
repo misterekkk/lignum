@@ -14,6 +14,17 @@ All notable changes to lignum (`pip install pylignum`). The format follows
   margins in one traversal. `Model::total_leaves()` counts each vector leaf as one leaf.
 - **`Model::predict_raw_from` and `lignum::predict_columns_raw_from`**: add tree margins onto
   caller-supplied margins in `inout` without re-adding `base_scores`.
+- **Oblivious trees in `ir::Forest`** (`ir::Tree::levels` and `ir::Tree::leaves`): a binned miter
+  forest of oblivious trees builds its symmetric kernel straight from the levels
+  (`Model::symmetric_only`), without complete trees, KNodes or ONodes; other cases expand the trees
+  first. Such models cannot be saved or compiled (`std::logic_error`). Predictions are bit-identical
+  to the complete form's. `build_model(ir::Forest&&)` frees the IR's leaves while building.
+
+### Changed
+
+- `build_model` and the binned build allocate their final vectors at their exact size (no growth
+  slack), and the symmetric kernel shares `Model::leaf_values` instead of copying the leaf table
+  when the trees' leaves are contiguous. A deep miter model's predictor is about half the size.
 
 ### Fixed
 

@@ -136,13 +136,8 @@ namespace lignum {
                     return idx;
                 }
 
-            private:
-                const std::vector<BTNode>& bt_;
-                BinnedStorage& out_;
-                const std::unordered_map<uint32_t, uint16_t>& dense_;
-                const std::vector<uint16_t>& dense_ctr_;
-                const std::vector<std::vector<double>>& cuts_;
-
+                // Slot `slot` of `b` decides as split i (categorical slots get a slot id that
+                // build_decision_tables rewrites to a decision bit).
                 void fill(BNode& b, int slot, int32_t i) {
                     const BTNode& n = bt_[i];
                     if (n.kind == slot_kind::Ctr) {
@@ -188,6 +183,13 @@ namespace lignum {
                     b.thresholds[slot] = static_cast<uint16_t>(k + 1 + (nan_right ? 0 : 1));
                     if (!nan_right) b.nan_left |= static_cast<uint8_t>(1u << slot);
                 }
+
+            private:
+                const std::vector<BTNode>& bt_;
+                BinnedStorage& out_;
+                const std::unordered_map<uint32_t, uint16_t>& dense_;
+                const std::vector<uint16_t>& dense_ctr_;
+                const std::vector<std::vector<double>>& cuts_;
 
                 // Child `i` of the root goes to `slot` (1 or 2); its children to slots 2 * slot + 1
                 // and 2 * slot + 2, whose subtrees start at children[first].
@@ -237,21 +239,8 @@ namespace lignum {
                     return idx;
                 }
 
-            private:
-                const Model& m_;
-                const std::vector<BTNode>& bt_;
-                BinnedStorage& out_;
-                const std::unordered_map<uint32_t, uint16_t>& dense_;
-                const std::vector<uint16_t>& dense_ctr_;
-                const std::vector<std::vector<double>>& cuts_;
-                const std::unordered_map<uint32_t, uint16_t>& q16_;
-                size_t n_dense_;
-
-                static uint16_t code_index(size_t j) {
-                    if (j >= 0x8000) throw std::domain_error("too many code columns for ONode");
-                    return static_cast<uint16_t>(j);
-                }
-
+                // `s` decides as split i (see ONode in binned.hpp; categorical slots get a slot id
+                // that build_decision_tables rewrites to a decision bit).
                 void fill(ONodeSlot& s, int32_t i) {
                     const BTNode& n = bt_[i];
                     const bool right = (n.dirs & dir_bits::DefaultRight) != 0;
@@ -304,6 +293,21 @@ namespace lignum {
                     if (right) s.f[0] = static_cast<uint16_t>(s.f[0] | 0x8000);
                 }
 
+            private:
+                const Model& m_;
+                const std::vector<BTNode>& bt_;
+                BinnedStorage& out_;
+                const std::unordered_map<uint32_t, uint16_t>& dense_;
+                const std::vector<uint16_t>& dense_ctr_;
+                const std::vector<std::vector<double>>& cuts_;
+                const std::unordered_map<uint32_t, uint16_t>& q16_;
+                size_t n_dense_;
+
+                static uint16_t code_index(size_t j) {
+                    if (j >= 0x8000) throw std::domain_error("too many code columns for ONode");
+                    return static_cast<uint16_t>(j);
+                }
+
                 // Child `i` of the root goes to slot 1 or 2; its children to children[first], [first + 1].
                 void side(ONode& o, int slot, int32_t i, int first) {
                     if (bt_[i].leaf) {
@@ -339,7 +343,7 @@ namespace lignum {
 
         // Per categorical feature, a table category -> decision bits of all its unique slot sets;
         // duplicate sets on the same feature share one bit, shrinking decision_words and cat_tables.
-        bool build_decision_tables(const Model& model, BinnedStorage& f) {
+        bool build_decision_tables(const Model& model, BinnedStorage& f, std::vector<ONodeSlot>* sym_slots = nullptr) {
             std::vector<std::vector<uint32_t>> slots_of(f.feature_of.size());
             for (uint32_t id = 0; id < f.cat_slots.size(); id++) slots_of[f.cat_slots[id].dense].push_back(id);
 
@@ -429,12 +433,110 @@ namespace lignum {
                     if ((b.cat_slots >> s) & 1) b.thresholds[s] = static_cast<uint16_t>(bit_of[b.thresholds[s]]);
                 }
             }
+            auto rewrite = [&](ONodeSlot& s) {
+                if (s.w[0] == 0 && s.w[1] == 0 && s.w[2] == 0) s.thr = static_cast<int32_t>(bit_of[static_cast<uint32_t>(s.thr)]);
+            };
             for (ONode& o : f.onodes) {
-                for (ONodeSlot& s : o.s) {
-                    if (s.w[0] == 0 && s.w[1] == 0 && s.w[2] == 0) {
-                        s.thr = static_cast<int32_t>(bit_of[static_cast<uint32_t>(s.thr)]);
+                for (ONodeSlot& s : o.s) rewrite(s);
+            }
+            if (sym_slots) {
+                for (ONodeSlot& s : *sym_slots) rewrite(s);
+            }
+            return true;
+        }
+
+        // Dense features with their kind; sorted unique thresholds for numeric and CTR ones.
+        // Keyed by unordered_map rather than sized by model.n_features so a crafted header cannot trigger OOM.
+        struct DenseLayout {
+            std::unordered_map<uint32_t, uint16_t> dense;  // input column -> dense feature
+            std::vector<uint16_t> dense_ctr;               // CTR table -> dense feature (0xFFFF: unused)
+            std::unordered_map<uint32_t, uint16_t> q16_map;  // input column -> Q16 code column
+            std::vector<std::vector<double>> cuts;         // per dense feature
+        };
+
+        // Assigns the dense features, Q16 columns and cuts every split in `bt` needs (in the order
+        // the splits come) and writes them to `storage`; false when they do not fit the codes.
+        bool layout_dense(const Model& model, const std::vector<BTNode>& bt, BinnedStorage& storage, DenseLayout& layout) {
+            BinnedStorage* forest = &storage;
+            auto& dense = layout.dense;
+            auto& dense_ctr = layout.dense_ctr;
+            auto& q16_map = layout.q16_map;
+            auto& cuts = layout.cuts;
+            dense_ctr.assign(model.n_ctr_tables, 0xFFFF);
+            std::vector<bool> zero_feature;
+            for (const BTNode& n : bt) {
+                if (n.leaf) continue;
+                if (n.kind == slot_kind::Oblique) {
+                    const ObliqueSplit& o = model.oblique_splits[std::bit_cast<uint64_t>(n.threshold)];
+                    for (uint32_t col : o.features) {
+                        if (q16_map.find(col) == q16_map.end()) {
+                            if (forest->q16_columns.size() >= 0x7FFF) return false;
+                            q16_map.emplace(col, static_cast<uint16_t>(forest->q16_columns.size()));
+                            forest->q16_columns.push_back(col);
+                        }
                     }
+                    continue;
                 }
+                if (n.kind == slot_kind::Ctr) {
+                    uint16_t& slot = dense_ctr[n.feature];
+                    if (slot == 0xFFFF) {
+                        if (cuts.size() >= 0xFFFF) return false;
+                        slot = static_cast<uint16_t>(cuts.size());
+                        cuts.emplace_back();
+                        zero_feature.push_back(false);
+                        forest->feature_of.push_back(n.feature);
+                        forest->feature_kind.push_back(feature_kind::Ctr);
+                    }
+                    cuts[slot].push_back(n.threshold);
+                    continue;
+                }
+
+                uint8_t kind = feature_kind::Numeric;
+                if (n.kind != slot_kind::Numeric) {
+                    kind = (n.dirs & dir_bits::XGBoostCategory) ? feature_kind::XGBoostCategory : feature_kind::LightGBMCategory;
+                    if (category_bound(n.kind, std::bit_cast<uint64_t>(n.threshold)) > kInvalidCat) return false;
+                }
+
+                auto [it, inserted] = dense.try_emplace(n.feature, static_cast<uint16_t>(cuts.size()));
+                if (inserted) {
+                    if (cuts.size() >= 0xFFFF) return false;
+                    cuts.emplace_back();
+                    zero_feature.push_back(false);
+                    forest->feature_of.push_back(n.feature);
+                    forest->feature_kind.push_back(kind);
+                } else if (forest->feature_kind[it->second] != kind) {
+                    return false;  // the same column used with different semantics
+                }
+                const uint16_t slot = it->second;
+                if (kind == feature_kind::Numeric) {
+                    if (std::isnan(n.threshold)) return false;
+                    cuts[slot].push_back(n.threshold);
+                }
+                if (n.dirs & dir_bits::ZeroIsMissing) zero_feature[slot] = true;
+            }
+            // LightGBM zeroes |x| <= kZeroThreshold; parsers never place a threshold inside (-kZeroThreshold, kZeroThreshold],
+            // so with both band edges as cuts the band is exactly one bin.
+            forest->zero_bin.assign(cuts.size(), kNanBin);
+            for (size_t j = 0; j < cuts.size(); j++) {
+                auto& c = cuts[j];
+                if (zero_feature[j]) {
+                    c.push_back(-kZeroThreshold);
+                    c.push_back(std::nextafter(kZeroThreshold, INFINITY));
+                }
+                std::sort(c.begin(), c.end());
+                c.erase(std::unique(c.begin(), c.end()), c.end());
+                if (c.size() >= kInvalidCat - 1) return false;  // bin + 1 must stay below kInvalidCat
+                if (zero_feature[j]) {
+                    const auto lo = std::lower_bound(c.begin(), c.end(), -kZeroThreshold) - c.begin();
+                    const auto hi = std::lower_bound(c.begin(), c.end(), std::nextafter(kZeroThreshold, INFINITY)) - c.begin();
+                    if (hi != lo + 1) return false;  // a threshold inside the band: not representable
+                    forest->zero_bin[j] = static_cast<uint16_t>(lo + 1);
+                }
+            }
+            forest->cut_offsets.push_back(0);
+            for (const auto& c : cuts) {
+                forest->cuts.insert(forest->cuts.end(), c.begin(), c.end());
+                forest->cut_offsets.push_back(static_cast<uint32_t>(forest->cuts.size()));
             }
             return true;
         }
@@ -464,6 +566,8 @@ namespace lignum {
             std::vector<ONodeSlot> level_slots;
             std::vector<uint8_t> has_slot;
             std::vector<double> leaves;
+            int64_t first_leaf = -1;  // Model::leaf_values index of the first leaf
+            bool in_place = true;     // every leaf follows the one before it in Model::leaf_values
             int leaf_depth = -1;
             uint8_t has_cat = 0;
             size_t width = 1;  // values per leaf: n_outputs for a vector tree (tree_output::All)
@@ -488,7 +592,10 @@ namespace lignum {
                 if (ref >= 0) return false;
                 if (leaf_depth < 0) leaf_depth = level;
                 else if (leaf_depth != level) return false;
-                const double* v = model.leaf_values + ((-ref) - 1);
+                const int64_t at = int64_t{-(ref + 1)};
+                if (first_leaf < 0) first_leaf = at;
+                in_place &= at == first_leaf + static_cast<int64_t>(leaves.size());
+                const double* v = model.leaf_values + at;
                 leaves.insert(leaves.end(), v, v + width);
                 return true;
             }
@@ -573,10 +680,10 @@ namespace lignum {
         }
         auto sym = std::make_shared<SymForest>();
         sym->trees.reserve(f.n_trees);
-        sym->leaves.reserve(model.n_leaves);  // a symmetric forest has every leaf value once
+        bool in_place = model.n_leaves <= UINT32_MAX;  // leaves read from Model::leaf_values
         int max_depth = 0;
         for (size_t t = 0; t < f.n_trees; t++) {
-            SymCollector col{model, f, {}, {}, {}, -1, 0, 1};
+            SymCollector col{model, f, {}, {}, {}, -1, true, -1, 0, 1};
             if (model.n_outputs > 1 && model.tree_outputs[t] == tree_output::All) col.width = model.n_outputs;
             const bool is_oblique = (f.tree_kind[t] & tree_kind::Oblique) != 0;
             const bool ok = is_oblique ? col.walk_onode(f.roots[t], 0, 0)
@@ -585,19 +692,37 @@ namespace lignum {
             if (col.leaves.size() != (size_t{1} << col.leaf_depth) * col.width) return nullptr;
             if (col.level_slots.size() != static_cast<size_t>(col.leaf_depth)) return nullptr;
 
+            if (in_place && !col.in_place) {
+                // Leaves out of order: copy the trees so far, then keep copying.
+                in_place = false;
+                for (SymTree& done : sym->trees) {
+                    const double* v = model.leaf_values + done.leaf_offset;
+                    const size_t n = (size_t{1} << done.depth) *
+                                     (model.n_outputs > 1 && done.output == tree_output::All ? model.n_outputs : 1);
+                    done.leaf_offset = static_cast<uint32_t>(sym->own_leaves.size());
+                    sym->own_leaves.insert(sym->own_leaves.end(), v, v + n);
+                }
+            }
             SymTree st;
             st.slot_offset = static_cast<uint32_t>(sym->slots.size());
-            st.leaf_offset = static_cast<uint32_t>(sym->leaves.size());
+            st.leaf_offset = static_cast<uint32_t>(in_place ? col.first_leaf : static_cast<int64_t>(sym->own_leaves.size()));
             st.depth = static_cast<uint8_t>(col.leaf_depth);
             st.has_cat = col.has_cat;
             st.output = model.n_outputs > 1 ? model.tree_outputs[t] : 0;
             sym->slots.insert(sym->slots.end(), col.level_slots.begin(), col.level_slots.end());
-            sym->leaves.insert(sym->leaves.end(), col.leaves.begin(), col.leaves.end());
+            if (!in_place) sym->own_leaves.insert(sym->own_leaves.end(), col.leaves.begin(), col.leaves.end());
             sym->trees.push_back(st);
             max_depth = std::max(max_depth, col.leaf_depth);
         }
         if (max_depth < 2) return nullptr;
         sym->slots.shrink_to_fit();
+        if (in_place) {
+            sym->leaves = model.leaf_values;
+            sym->leaf_owner = model.data;
+        } else {
+            sym->own_leaves.shrink_to_fit();
+            sym->leaves = sym->own_leaves.data();
+        }
         return sym;
     }
 
@@ -613,12 +738,6 @@ namespace lignum {
         for (size_t t = 0; t < model.n_offsets; t++) bt_roots.push_back(unpacker.from_ref(model.tree_offsets[t]));
         const auto& bt = unpacker.nodes;
 
-        // Dense features with their kind; sorted unique thresholds for numeric and CTR ones.
-        // Keyed by unordered_map rather than sized by model.n_features so a crafted header cannot trigger OOM.
-        std::unordered_map<uint32_t, uint16_t> dense;
-        std::vector<uint16_t> dense_ctr(model.n_ctr_tables, 0xFFFF);
-        std::unordered_map<uint32_t, uint16_t> q16_map;
-        std::vector<std::vector<double>> cuts;
         auto forest = std::make_shared<BinnedStorage>();
         {
             size_t n_bnodes = 0, n_onodes = 0;
@@ -632,81 +751,12 @@ namespace lignum {
         }
         forest->roots.reserve(model.n_offsets);
         forest->tree_kind.reserve(model.n_offsets);
-        std::vector<bool> zero_feature;
-        for (const BTNode& n : bt) {
-            if (n.leaf) continue;
-            if (n.kind == slot_kind::Oblique) {
-                const ObliqueSplit& o = model.oblique_splits[std::bit_cast<uint64_t>(n.threshold)];
-                for (uint32_t col : o.features) {
-                    if (q16_map.find(col) == q16_map.end()) {
-                        if (forest->q16_columns.size() >= 0x7FFF) return nullptr;
-                        q16_map.emplace(col, static_cast<uint16_t>(forest->q16_columns.size()));
-                        forest->q16_columns.push_back(col);
-                    }
-                }
-                continue;
-            }
-            if (n.kind == slot_kind::Ctr) {
-                uint16_t& slot = dense_ctr[n.feature];
-                if (slot == 0xFFFF) {
-                    if (cuts.size() >= 0xFFFF) return nullptr;
-                    slot = static_cast<uint16_t>(cuts.size());
-                    cuts.emplace_back();
-                    zero_feature.push_back(false);
-                    forest->feature_of.push_back(n.feature);
-                    forest->feature_kind.push_back(feature_kind::Ctr);
-                }
-                cuts[slot].push_back(n.threshold);
-                continue;
-            }
-
-            uint8_t kind = feature_kind::Numeric;
-            if (n.kind != slot_kind::Numeric) {
-                kind = (n.dirs & dir_bits::XGBoostCategory) ? feature_kind::XGBoostCategory : feature_kind::LightGBMCategory;
-                if (category_bound(n.kind, std::bit_cast<uint64_t>(n.threshold)) > kInvalidCat) return nullptr;
-            }
-
-            auto [it, inserted] = dense.try_emplace(n.feature, static_cast<uint16_t>(cuts.size()));
-            if (inserted) {
-                if (cuts.size() >= 0xFFFF) return nullptr;
-                cuts.emplace_back();
-                zero_feature.push_back(false);
-                forest->feature_of.push_back(n.feature);
-                forest->feature_kind.push_back(kind);
-            } else if (forest->feature_kind[it->second] != kind) {
-                return nullptr;  // the same column used with different semantics
-            }
-            const uint16_t slot = it->second;
-            if (kind == feature_kind::Numeric) {
-                if (std::isnan(n.threshold)) return nullptr;
-                cuts[slot].push_back(n.threshold);
-            }
-            if (n.dirs & dir_bits::ZeroIsMissing) zero_feature[slot] = true;
-        }
-        // LightGBM zeroes |x| <= kZeroThreshold; parsers never place a threshold inside (-kZeroThreshold, kZeroThreshold],
-        // so with both band edges as cuts the band is exactly one bin.
-        forest->zero_bin.assign(cuts.size(), kNanBin);
-        for (size_t j = 0; j < cuts.size(); j++) {
-            auto& c = cuts[j];
-            if (zero_feature[j]) {
-                c.push_back(-kZeroThreshold);
-                c.push_back(std::nextafter(kZeroThreshold, INFINITY));
-            }
-            std::sort(c.begin(), c.end());
-            c.erase(std::unique(c.begin(), c.end()), c.end());
-            if (c.size() >= kInvalidCat - 1) return nullptr;  // bin + 1 must stay below kInvalidCat
-            if (zero_feature[j]) {
-                const auto lo = std::lower_bound(c.begin(), c.end(), -kZeroThreshold) - c.begin();
-                const auto hi = std::lower_bound(c.begin(), c.end(), std::nextafter(kZeroThreshold, INFINITY)) - c.begin();
-                if (hi != lo + 1) return nullptr;  // a threshold inside the band: not representable
-                forest->zero_bin[j] = static_cast<uint16_t>(lo + 1);
-            }
-        }
-        forest->cut_offsets.push_back(0);
-        for (const auto& c : cuts) {
-            forest->cuts.insert(forest->cuts.end(), c.begin(), c.end());
-            forest->cut_offsets.push_back(static_cast<uint32_t>(forest->cuts.size()));
-        }
+        DenseLayout layout;
+        if (!layout_dense(model, bt, *forest, layout)) return nullptr;
+        const auto& dense = layout.dense;
+        const auto& dense_ctr = layout.dense_ctr;
+        const auto& q16_map = layout.q16_map;
+        const auto& cuts = layout.cuts;
 
         Packer packer(bt, *forest, dense, dense_ctr, cuts);
         OPacker opacker(model, bt, *forest, dense, dense_ctr, cuts, q16_map, cuts.size());
@@ -756,6 +806,107 @@ namespace lignum {
         forest->cat_slots.shrink_to_fit();
         view->has_ctr_features = compute_has_ctr_features(*view);
         view->sym = detect_symmetric_forest(model, *view);
+        view->fits_u8_codes = compute_fits_u8_codes(*view);
+        view->owner = forest;
+        return view;
+    }
+
+    std::shared_ptr<const BinnedForest> build_oblivious_binned(const Model& model, const ObliviousTrees& trees) {
+        const size_t n_trees = trees.leaf_offsets.size();
+        if (model.source != model_source::Miter || model.float32 || n_trees == 0 || !model.tree_kinds ||
+            trees.level_offsets.size() != n_trees + 1 || trees.level_offsets.back() != trees.levels.size()) {
+            return nullptr;
+        }
+        // The level splits as the split nodes of the complete trees (one per level instead of one
+        // per node: the dense features, cuts and decision bits are the same sets).
+        std::vector<BTNode> bt(trees.levels.size());
+        for (size_t i = 0; i < bt.size(); i++) {
+            const ObliviousLevel& l = trees.levels[i];
+            bt[i].feature = l.feature;
+            bt[i].threshold = l.threshold;
+            bt[i].kind = l.kind;
+            bt[i].dirs = l.dirs;
+        }
+        auto forest = std::make_shared<BinnedStorage>();
+        DenseLayout layout;
+        if (!layout_dense(model, bt, *forest, layout)) return nullptr;
+
+        auto sym = std::make_shared<SymForest>();
+        sym->trees.reserve(n_trees);
+        sym->slots.reserve(bt.size());
+        forest->tree_kind.reserve(n_trees);
+        Packer packer(bt, *forest, layout.dense, layout.dense_ctr, layout.cuts);
+        OPacker opacker(model, bt, *forest, layout.dense, layout.dense_ctr, layout.cuts, layout.q16_map, layout.cuts.size());
+        int max_depth = 0;
+        try {
+            for (size_t t = 0; t < n_trees; t++) {
+                const uint32_t first = trees.level_offsets[t], depth = trees.level_offsets[t + 1] - first;
+                if (trees.level_offsets[t + 1] < first || depth > static_cast<uint32_t>(kMaxSymDepth)) return nullptr;
+                const size_t width = model.n_outputs > 1 && model.tree_outputs[t] == tree_output::All ? model.n_outputs : 1;
+                if (trees.leaf_offsets[t] + (size_t{1} << depth) * width > model.n_leaves || trees.leaf_offsets[t] > UINT32_MAX) {
+                    return nullptr;
+                }
+                // Each slot as the complete tree's packer writes it: ONode slots in trees with
+                // oblique splits, otherwise BNode slots turned into ONode slots as
+                // detect_symmetric_forest does.
+                const bool oblique = (model.tree_kinds[t] & tree_kind::Oblique) != 0;
+                packer.tree_kind = 0;
+                opacker.tree_kind = 0;
+                uint8_t has_cat = 0;
+                for (uint32_t lv = 0; lv < depth; lv++) {
+                    ONodeSlot sl{};
+                    if (oblique) {
+                        opacker.fill(sl, static_cast<int32_t>(first + lv));
+                    } else {
+                        BNode b{};
+                        packer.fill(b, 0, static_cast<int32_t>(first + lv));
+                        if (!bslot_to_oslot(b, 0, sl, has_cat)) return nullptr;
+                    }
+                    if ((sl.w[0] | sl.w[1] | sl.w[2]) == 0) has_cat = 1;
+                    sym->slots.push_back(sl);
+                }
+                SymTree st;
+                st.slot_offset = first;
+                st.leaf_offset = static_cast<uint32_t>(trees.leaf_offsets[t]);
+                st.depth = static_cast<uint8_t>(depth);
+                st.has_cat = has_cat;
+                st.output = model.n_outputs > 1 ? model.tree_outputs[t] : 0;
+                sym->trees.push_back(st);
+                forest->tree_kind.push_back(oblique ? opacker.tree_kind : packer.tree_kind);
+                max_depth = std::max(max_depth, static_cast<int>(depth));
+            }
+        } catch (const std::length_error&) {
+            return nullptr;  // more categorical slots than a 16-bit index can address
+        } catch (const std::domain_error&) {
+            return nullptr;  // a split the ONode form does not cover
+        }
+        if (max_depth < 2) return nullptr;  // detect_symmetric_forest would not take it either
+        if (!build_decision_tables(model, *forest, &sym->slots)) return nullptr;
+        if (forest->feature_of.size() + forest->q16_columns.size() > 0x8000) return nullptr;
+        sym->leaves = model.leaf_values;
+        sym->leaf_owner = model.data;
+
+        auto view = std::make_shared<BinnedForest>();
+        view->tree_kind = forest->tree_kind.data();
+        view->n_trees = n_trees;
+        view->feature_of = forest->feature_of.data();
+        view->feature_kind = forest->feature_kind.data();
+        view->zero_bin = forest->zero_bin.data();
+        view->cut_offsets = forest->cut_offsets.data();
+        view->n_features = forest->feature_of.size();
+        view->cuts = forest->cuts.data();
+        view->n_cuts = forest->cuts.size();
+        view->cat_features = forest->cat_features.data();
+        view->n_cat_features = forest->cat_features.size();
+        view->cat_tables = forest->cat_tables.data();
+        view->n_table_words = forest->cat_tables.size();
+        view->decision_words = forest->decision_words;
+        view->q16_columns = forest->q16_columns.data();
+        view->n_q16 = forest->q16_columns.size();
+        forest->cat_slots.clear();
+        forest->cat_slots.shrink_to_fit();
+        view->has_ctr_features = compute_has_ctr_features(*view);
+        view->sym = sym;
         view->fits_u8_codes = compute_fits_u8_codes(*view);
         view->owner = forest;
         return view;

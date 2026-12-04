@@ -43,10 +43,56 @@ namespace lignum {
             data->tree_kinds.push_back(stats.tree_kind);
             stats.any_special |= stats.tree_kind != tree_kind::Numeric;
         }
+        return finish(data, info, stats, source, min_features);
+    }
 
+    Model Builder::build_oblivious(std::vector<ObliviousTree>& trees, ModelInfo& info, uint8_t source,
+                                   uint32_t min_features, ObliviousTrees& out) {
+        auto data = std::make_shared<VectorData>();
+        BuildStats stats;
+        data->cat_bitsets.assign(1, 0);  // word 0 is a zero target for branch-free lookups
+        size_t n_levels = 0, n_leaf_values = 0, n_oblique = 0;
+        for (const ObliviousTree& t : trees) {
+            n_levels += t.levels.size();
+            n_leaf_values += t.leaves->size();
+            for (const auto& l : t.levels) n_oblique += l->oblique ? 1 : 0;
+        }
+        data->leaf_values.reserve(n_leaf_values);
+        data->oblique_splits.reserve(n_oblique);
+        data->tree_kinds.reserve(trees.size());
+        out.levels.reserve(n_levels);
+        out.level_offsets.reserve(trees.size() + 1);
+        out.leaf_offsets.reserve(trees.size());
+        out.level_offsets.push_back(0);
+        for (ObliviousTree& t : trees) {
+            stats.tree_kind = tree_kind::Numeric;
+            for (const auto& level : t.levels) {
+                KNode scratch{};  // the split as slot 0 of a KNode would hold it
+                fill_slot(scratch, 0, level.get(), *data, stats);
+                out.levels.push_back(
+                    ObliviousLevel{scratch.thresholds[0], scratch.features[0], scratch.kinds[0], scratch.dirs[0]});
+            }
+            out.level_offsets.push_back(static_cast<uint32_t>(out.levels.size()));
+            out.leaf_offsets.push_back(data->leaf_values.size());
+            data->leaf_values.insert(data->leaf_values.end(), t.leaves->begin(), t.leaves->end());
+            if (t.release) std::vector<double>().swap(*t.release);
+            data->tree_kinds.push_back(stats.tree_kind);
+            stats.any_special |= stats.tree_kind != tree_kind::Numeric;
+        }
+        data->cat_bitsets.shrink_to_fit();
+        Model model = finish(data, info, stats, source, min_features);
+        model.n_offsets = trees.size();
+        model.tree_offsets = nullptr;
+        model.k_nodes = nullptr;
+        model.symmetric_only = true;
+        return model;
+    }
+
+    Model Builder::finish(const std::shared_ptr<VectorData>& data, ModelInfo& info, const BuildStats& stats,
+                          uint8_t source, uint32_t min_features) {
         data->base_scores = info.base_scores;
         data->tree_outputs = info.tree_outputs;
-        if (data->base_scores.empty() || (data->base_scores.size() > 1 && data->tree_outputs.size() != data->tree_offsets.size())) {
+        if (data->base_scores.empty() || (data->base_scores.size() > 1 && data->tree_outputs.size() != data->tree_kinds.size())) {
             throw std::runtime_error("Inconsistent multi-output model.");
         }
 
