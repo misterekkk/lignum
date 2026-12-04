@@ -344,10 +344,13 @@ namespace lignum {
                 std::string lopen_ = "L[", lclose_ = "]";  // empty in a vector tree: the index itself
                 size_t width_ = 1;                         // values per leaf of the current tree
                 std::vector<double> table_values_;
-                std::unordered_map<int32_t, size_t> table_index_;
+                // Key by (leaf_ref, width) so scalar and vector trees referencing the same offset
+                // never alias the same slot in table_values_.
+                std::unordered_map<uint64_t, size_t> table_index_;
 
                 size_t slot(int32_t r) {
-                    auto [it, inserted] = table_index_.try_emplace(r, table_values_.size());
+                    const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(r)) << 32) | width_;
+                    auto [it, inserted] = table_index_.try_emplace(key, table_values_.size());
                     if (inserted) {
                         const double* v = leaf_values_ + ((-r) - 1);
                         table_values_.insert(table_values_.end(), v, v + width_);
