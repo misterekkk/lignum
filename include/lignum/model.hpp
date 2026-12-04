@@ -271,7 +271,7 @@ namespace lignum {
             void save(const std::string& filepath) const;
 
             size_t n_trees() const;      // trees in model order, every class counted (CatBoost: symmetric trees)
-            size_t total_leaves() const; // leaves of all trees
+            size_t total_leaves() const; // leaves of all trees (vector leaves count as one leaf each)
     };
 
 } // namespace lignum

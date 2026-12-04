@@ -2104,7 +2104,37 @@ namespace lignum {
     }
 
     size_t Model::total_leaves() const {
-        return oblivious ? oblivious->leaves.size() / std::max<size_t>(1, oblivious->dim) : n_leaves;
+        if (oblivious) return oblivious->leaves.size() / std::max<size_t>(1, oblivious->dim);
+        if (!has_vector_leaves(*this)) return n_leaves;
+        // Vector trees store n_outputs doubles per leaf in leaf_values, so count logical tree
+        // leaves directly from k_nodes (a collapsed grandchild pair holds the same leaf twice).
+        size_t total = 0;
+        std::vector<int32_t> stack;
+        for (size_t t = 0; t < n_offsets; t++) {
+            stack.assign(1, tree_offsets[t]);
+            while (!stack.empty()) {
+                const int32_t idx = stack.back();
+                stack.pop_back();
+                if (idx < 0) {
+                    total++;
+                    continue;
+                }
+                const KNode& kn = k_nodes[idx];
+                if (kn.children[0] == kn.children[1] && kn.children[0] < 0) {
+                    total++;
+                } else {
+                    stack.push_back(kn.children[0]);
+                    stack.push_back(kn.children[1]);
+                }
+                if (kn.children[2] == kn.children[3] && kn.children[2] < 0) {
+                    total++;
+                } else {
+                    stack.push_back(kn.children[2]);
+                    stack.push_back(kn.children[3]);
+                }
+            }
+        }
+        return total;
     }
 
 } // namespace lignum
