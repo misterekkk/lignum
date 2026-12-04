@@ -347,6 +347,32 @@ namespace lignum {
                     }
                 }
             }
+            // Vector trees: every leaf reference starts m.n_outputs values inside leaf_values (the
+            // checks above covered the first value only). Nodes are in range and referenced once.
+            if (m.n_outputs > 1) {
+                std::vector<int32_t> stack;
+                for (size_t t = 0; t < f.n_trees; t++) {
+                    if (m.tree_outputs[t] != tree_output::All) continue;
+                    const bool oblique = in_onodes(t);
+                    stack.assign(1, f.roots[t]);
+                    while (!stack.empty()) {
+                        const int32_t i = stack.back();
+                        stack.pop_back();
+                        if (i < 0) {
+                            const size_t first = static_cast<size_t>(-(static_cast<int64_t>(i) + 1));
+                            if (first > m.n_leaves || m.n_outputs > m.n_leaves - first) {
+                                fail("binned vector leaf out of range");
+                            }
+                            continue;
+                        }
+                        if (oblique) {
+                            for (int c = 0; c < 4; c++) stack.push_back(f.onodes[i].children[c]);
+                        } else {
+                            for (int c = 0; c < 8; c++) stack.push_back(f.nodes[i].children[c]);
+                        }
+                    }
+                }
+            }
         }
 
     } // namespace
