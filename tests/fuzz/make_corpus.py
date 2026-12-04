@@ -100,7 +100,7 @@ def main(out: Path) -> None:
         return b + b"\x00" * ((-len(b)) % 64)
 
     file_header = struct.pack(
-        "<6sBBBBBBIQQQQdH2s",
+        "<6sBBBBBBIQQQQdIH2s",
         b"LIGNUM", 0, 10, 2, 1, 4, 0, 0x12345678,
         1, 2, 2, 8, 1.0, 1, 3, b"\x00\x00",
     )
