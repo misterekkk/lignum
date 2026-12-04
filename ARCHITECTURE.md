@@ -96,7 +96,9 @@ miter training library uses it directly (supports binary, regression, and multic
 - Leaves are added to a running sum loaded from `out_preds[i]`, in model order, so floating point
   results are identical to the source library.
 - Multiclass (`Multi` template parameter): row i's K outputs live in `out[i*K .. i*K+K)`; each tree
-  adds its leaf to `out[i*K + tree_outputs[t]]`, still in model order. Softmax runs per row after the
+  adds either a scalar leaf to `out[i*K + tree_outputs[t]]` or (for vector trees with
+  `tree_outputs[t] == tree_output::All`) K consecutive values from `leaf_values` to all K outputs,
+  still in model order. Softmax runs per row after the
   last tile. XGBoost `multi:softmax` (argmax) is computed from raw margins in a temporary buffer,
   because narrowing K columns to one in place would race between threads.
 
@@ -157,7 +159,7 @@ the feature names, which follow as length-prefixed UTF-8 strings, of the objecti
 follows them, and (0.9) of the categories of training, which follow it; 0.8 had padding there, so
 it reads as no categories), then 64-byte aligned sections: nodes, tree offsets,
 leaves, tree kinds, base scores, tree outputs (multiclass only), categorical bitsets, the format
-0.10 `ExtensionHeader` (per-tree leaf width reserved for vector leaves, oblique splits, quantizers,
+0.10 `ExtensionHeader` (per-tree leaf width: `n_outputs` for `tree_output::All` vector trees and 1 otherwise, oblique splits, quantizers,
 optional quantile knots, and optional native CTR hash tables) and, when the `Binned` flag is set, a
 `BinnedFileHeader` followed by the binned kernel's sections (nodes, roots, tree kinds, dense
 features, cuts, zero bins, categorical decision tables, and in 0.10 Q16 columns + ONodes).
@@ -280,6 +282,6 @@ their indices.
 
 ## Known limitations
 
-No multi-target / vector-leaf models, no XGBoost gblinear or DART with dropped trees, no LightGBM
+No XGBoost gblinear or DART with dropped trees, no LightGBM
 linear trees or random forests (rejected at load time). CatBoost: no non-symmetric trees and no text
 or embedding features (see the CatBoost guide).

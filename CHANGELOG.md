@@ -4,6 +4,29 @@ All notable changes to lignum (`pip install pylignum`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (before 1.0, minor versions may change the API).
 
+## [Unreleased]
+
+### Added
+
+- **Vector leaves (`tree_output::All`)** across `ir::Forest`, KNode, binned, symmetric, and
+  compiled kernels, as well as binary format 0.10 (`ExtensionHeader::n_leaf_widths`). A single
+  shared-structure multiclass tree adds `n_outputs` consecutive values per leaf to all K class
+  margins in one traversal. `Model::total_leaves()` counts each vector leaf as one leaf.
+- **`Model::predict_raw_from` and `lignum::predict_columns_raw_from`**: add tree margins onto
+  caller-supplied margins in `inout` without re-adding `base_scores`.
+
+### Fixed
+
+- Validate vector-leaf `[first, first + n_outputs)` bounds inside `BinnedForest` (BNode and
+  ONode trees) at load time before `detect_symmetric_forest` reads leaf vectors.
+- Reject `tree_output::All` in binary files older than format 0.10.
+- Key compiled leaf-table slots by `(leaf_ref, width)` so scalar and vector trees sharing an
+  offset do not alias.
+- Pass `margins_from_out` down to kernels instead of copying `Model` in `predict_raw_from` /
+  `predict_columns_raw_from`, avoiding a data race with concurrent `compile` / `decompile`.
+- Specialize `BinnedKernel` on vector leaves and hoist the per-tree `tree_output::All` check out
+  of hot row loops so scalar multiclass models keep full throughput.
+
 ## [0.5.2] — 2026-11-30
 
 ### Added
