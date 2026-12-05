@@ -195,6 +195,23 @@ namespace lignum {
             return static_cast<uint32_t>(x);
         }
 
+        // Value of CTR table `table_idx` for the combined key h.
+        LIGNUM_INLINE float lookup_ctr_key(const CtrTableHeader& t, const uint64_t* LIGNUM_RESTRICT keys,
+                                           const uint32_t* LIGNUM_RESTRICT slots, const float* LIGNUM_RESTRICT values,
+                                           uint64_t h) {
+            if (t.n_slots == 0) return t.default_value;
+            const uint64_t* LIGNUM_RESTRICT tkeys = keys + t.keys_offset;
+            const uint32_t* LIGNUM_RESTRICT tslots = slots + t.slots_offset;
+            const float* LIGNUM_RESTRICT tvals = values + t.values_offset;
+            uint64_t idx = (h ^ (h >> 29U)) & t.mask;
+            for (;;) {
+                const uint32_t entry = tslots[idx];
+                if (entry == 0U) return t.default_value;
+                if (tkeys[idx] == h) return tvals[entry - 1U];
+                idx = (idx + 1U) & t.mask;
+            }
+        }
+
         LIGNUM_INLINE float lookup_ctr(const CtrTableHeader* LIGNUM_RESTRICT tables,
                                        const uint64_t* LIGNUM_RESTRICT keys,
                                        const uint32_t* LIGNUM_RESTRICT slots,
@@ -2034,6 +2051,36 @@ namespace lignum {
             }
         }
 
+        // Freq columns (miter FREQ): the value of the column's one-column CTR table for the row's hash.
+        double freq_value(const Model& model, const FreqColumn& fc, double hash) {
+            const CtrTableHeader& t = model.ctr_tables[fc.table];
+            return static_cast<double>(lookup_ctr_key(t, model.ctr_keys, model.ctr_slots, model.ctr_values,
+                                                      static_cast<uint64_t>(read_cat_hash(hash))));
+        }
+
+        // A ColumnSource whose freq columns are filled from the source's hash columns.
+        class FreqColumnSource final : public ColumnSource {
+            public:
+                FreqColumnSource(const Model& model, const ColumnSource& source) : model_(model), source_(source) {}
+
+                void read(size_t column, size_t begin, size_t count, double* dst) const override {
+                    for (const FreqColumn& fc : model_.freq_columns) {
+                        if (fc.column != column) continue;
+                        source_.read(model_.ctr_tables[fc.table].columns[0], begin, count, dst);
+                        for (size_t i = 0; i < count; i++) dst[i] = freq_value(model_, fc, dst[i]);
+                        return;
+                    }
+                    source_.read(column, begin, count, dst);
+                }
+
+            private:
+                const Model& model_;
+                const ColumnSource& source_;
+        };
+
+        void dispatch_filled(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
+                             int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out);
+
         void dispatch(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
                       int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out = false) {
             if (!model.oblivious && !model.base_scores) {
@@ -2044,6 +2091,23 @@ namespace lignum {
                                             std::to_string(model.n_features) + ".");
             }
             if (n_samples == 0) return;
+            if (!model.freq_columns.empty()) {
+                // A copy of the input with the freq columns filled from its hash columns.
+                std::vector<double> filled(X, X + n_samples * n_features);
+                for (size_t i = 0; i < n_samples; i++) {
+                    double* row = filled.data() + i * n_features;
+                    for (const FreqColumn& fc : model.freq_columns) {
+                        row[fc.column] = freq_value(model, fc, row[model.ctr_tables[fc.table].columns[0]]);
+                    }
+                }
+                dispatch_filled(model, filled.data(), n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
+                return;
+            }
+            dispatch_filled(model, X, n_samples, n_features, out, n_jobs, strategy, raw_score, margins_from_out);
+        }
+
+        void dispatch_filled(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
+                             int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out) {
 
             if (model.oblivious) {
                 predict_oblivious(*model.oblivious, X, n_samples, n_features, out, resolve_threads(n_jobs), strategy,
@@ -2067,6 +2131,11 @@ namespace lignum {
                                             std::to_string(model.n_features) + ".");
             }
             if (n_rows == 0) return;
+            if (!model.freq_columns.empty()) {
+                const FreqColumnSource filled(model, source);
+                run_binned_any(model, nullptr, n_rows, n_columns, out, n_jobs, strategy, raw_score, margins_from_out, &filled);
+                return;
+            }
             run_binned_any(model, nullptr, n_rows, n_columns, out, n_jobs, strategy, raw_score, margins_from_out, &source);
         }
 

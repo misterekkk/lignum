@@ -72,7 +72,8 @@ def _miter_categories(c_model, tc):
     if tc["by_position"] or tc["unseen_is_missing"] or len(tc["features"]) != len(tc["lists"]):
         raise ValueError("This miter model's categories are malformed.")
     hashed = c_model.n_ctr_tables > 0
-    n_input = c_model.n_features - (len(tc["lists"]) if hashed else 0)
+    # The hash columns follow the inputs, then the freq columns (filled by lignum itself).
+    n_input = c_model.n_features - (len(tc["lists"]) if hashed else 0) - c_model.n_freq_columns
     where = {int(f): k for k, f in enumerate(tc["features"])}
     if any(f >= n_input for f in where):
         raise ValueError("This miter model's categories are malformed.")

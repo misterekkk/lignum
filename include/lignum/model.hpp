@@ -128,6 +128,16 @@ namespace lignum {
     };
     static_assert(sizeof(CtrTableHeader) == 56, "CtrTableHeader is part of the binary format");
 
+    // A derived input column of a miter model (category frequency, miter's FREQ features): lignum
+    // fills input column `column` with the value CTR table `table` (one hash column) gives the row,
+    // i.e. the number of training rows with the row's category. Splits read it as any column. The
+    // caller passes the inputs and the hash columns; whatever it passes in `column` is ignored.
+    struct FreqColumn {
+        uint32_t column = 0;
+        uint32_t table = 0;
+    };
+    static_assert(sizeof(FreqColumn) == 8, "FreqColumn is part of the binary format");
+
     // Two levels of a binary tree in one cache line. Slot 0 is the root split, slots 1 and 2
     // its left and right children; children[0..3] are the four grandchildren (negative = leaf).
     // A numeric split goes right iff  isnan(x) ? (dirs & DefaultRight) : (x >= threshold).
@@ -224,6 +234,8 @@ namespace lignum {
             size_t n_ctr_slots = 0;
             const float* ctr_values = nullptr;
             size_t n_ctr_values = 0;
+            // Derived input columns (miter FREQ), filled by predict before the trees read them.
+            std::vector<FreqColumn> freq_columns;
 
             const double* base_scores = nullptr;  // n_outputs entries, margin space
             uint32_t n_outputs = 1;                // classes for multiclass models, otherwise 1

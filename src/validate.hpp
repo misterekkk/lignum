@@ -10,6 +10,10 @@ namespace lignum {
     // Throws std::runtime_error describing the first problem found.
     void validate_model(const Model& model);
 
+    // Checks the model's freq columns (miter FREQ): each fills a distinct input column that is no
+    // CTR table's hash column, from a CTR table with one column. Throws std::runtime_error.
+    void validate_freq_columns(const Model& model);
+
     // The feature names a model keeps: the stored ones, or none when they are absent, partly empty
     // (CatBoost on a matrix) or LightGBM's defaults (Column_0, Column_1, ...). Throws
     // std::runtime_error when there are fewer names than the trees use features.

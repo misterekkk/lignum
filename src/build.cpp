@@ -309,6 +309,20 @@ namespace lignum {
         };
         ModelInfo info;
         fill_info(info);
+        if (!forest.freq_columns.empty()) {
+            if (forest.source != model_source::Miter) invalid("freq columns are only built for miter models");
+            std::vector<uint8_t> used(forest.n_features, 0);
+            for (const ir::CtrTable& t : forest.ctr_tables) {
+                for (uint32_t col : t.columns) used[col] = 1;  // in range (populate_ctr_tables)
+            }
+            for (const FreqColumn& fc : forest.freq_columns) {
+                if (fc.column >= forest.n_features) invalid("freq column out of range");
+                if (fc.table >= forest.ctr_tables.size()) invalid("freq column table out of range");
+                if (forest.ctr_tables[fc.table].columns.size() != 1) invalid("freq column table must read one column");
+                if (used[fc.column]) invalid("freq column is a hash column or repeated");
+                used[fc.column] = 1;
+            }
+        }
 
         auto width_of = [&](size_t t) -> size_t {
             return base_scores.size() > 1 && forest.tree_outputs[t] == tree_output::All ? base_scores.size() : 1;
@@ -347,6 +361,8 @@ namespace lignum {
             ObliviousTrees trees;
             Model model = Builder::build_oblivious(oblivious, info, forest.source, forest.n_features, trees);
             model.categories = categories;
+            model.freq_columns = forest.freq_columns;
+            validate_freq_columns(model);
             model.binned = build_oblivious_binned(model, trees);
             if (model.binned) return model;
             if (consumable) {
@@ -364,6 +380,7 @@ namespace lignum {
         }
         Model model = Builder::build(temp, info, forest.source, forest.n_features);
         model.categories = std::move(categories);
+        model.freq_columns = forest.freq_columns;
         validate_model(model);
         if (binned) model.binned = build_binned(model);
         return model;

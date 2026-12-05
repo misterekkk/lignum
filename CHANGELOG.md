@@ -4,6 +4,17 @@ All notable changes to lignum (`pip install pylignum`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (before 1.0, minor versions may change the API).
 
+## [Unreleased]
+
+### Added
+
+- **Frequency columns for miter models (`Model::freq_columns`, `ir::Forest::freq_columns`)**: an
+  input column that lignum fills before prediction from a one-column CTR table keyed by the
+  category hash of a miter categorical (miter's FREQ count features). Filled on every path
+  (KNode, binned, symmetric, compiled, `predict_columns`, Arrow); validated at build and load.
+  Binary format 0.11 (`InfoHeader::freq_columns_bytes`) only for models that have such columns;
+  all other models are still written as 0.10.
+
 ## [0.6.0] — 2026-12-04
 
 ### Added

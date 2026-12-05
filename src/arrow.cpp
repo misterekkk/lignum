@@ -653,8 +653,9 @@ namespace lignum {
             const TrainingCategories& tc = *model.categories;
             if (tc.by_position || tc.features.size() != tc.lists.size()) throw std::invalid_argument("Malformed miter categories.");
             if (model.n_ctr_tables > 0) {
-                if (tc.lists.size() > n_input) throw std::invalid_argument("Malformed miter categories.");
-                n_input -= tc.lists.size();
+                // The hash columns, then the freq columns (filled by predict), follow the inputs.
+                if (tc.lists.size() + model.freq_columns.size() > n_input) throw std::invalid_argument("Malformed miter categories.");
+                n_input -= tc.lists.size() + model.freq_columns.size();
             }
             for (uint32_t f : tc.features) {
                 if (f >= n_input) throw std::invalid_argument("Malformed miter categories.");

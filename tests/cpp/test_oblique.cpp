@@ -983,3 +983,125 @@ TEST(Oblique, InvalidMiterCategoriesAreRejected) {
     }, "not text");
     check([](lignum::ir::Forest&, lignum::TrainingCategories& c) { c.lists[1].assign(254, text("x")); }, "too many");
 }
+
+namespace {
+
+// miter FREQ: column 0 numeric, column 1 a category hash column, column 2 the freq column filled
+// from table 0 (the training count of each hash; unseen 0).
+lignum::ir::Forest freq_forest(bool oblivious) {
+    lignum::ir::Forest f;
+    f.n_features = 3;
+    f.base_score = 0.1;
+    f.transform = lignum::transform::Sigmoid;
+    f.quantizers.assign(3, lignum::FeatureQuantizer{0.0, 1.0});
+    f.quantizer_constant.assign(3, 0);
+    f.ctr_tables.push_back(make_ctr_table({1}, 0.0f, {{{10U}, 5.0f}, {{20U}, 2.0f}, {{0x9e3779b9U}, 1.0f}}));
+    if (oblivious) {
+        lignum::ir::Tree t;
+        t.levels = {numeric(2, 3.0, false, 0, 0), oblique(2, 0, 2, 0, 1, 1, 0, -65536 + 6, false, 0, 0)};
+        t.leaves = {-0.5, 0.25, 0.75, 1.5};
+        f.trees = {t, t};
+        f.trees[1].leaves = {0.1, -0.2, 0.3, -0.4};
+    } else {
+        lignum::ir::Tree t1;
+        t1.nodes = {numeric(2, 3.0, false, 1, 2), leaf(-1.0), leaf(1.0)};
+        lignum::ir::Tree t2;
+        t2.nodes = {oblique(2, 0, 2, 0, 1, 1, 0, -65536 + 6, false, 1, 2), leaf(-0.3), leaf(0.6)};
+        f.trees = {t1, t2};
+    }
+    f.freq_columns.push_back(lignum::FreqColumn{2, 0});
+    return f;
+}
+
+} // namespace
+
+TEST(Oblique, FreqColumnsAreFilledFromTheirTables) {
+    const std::vector<double> hashes = {10.0, 20.0, kNan, 99.0, -3.0, 10.0, 20.0, 99.0};
+    const std::vector<double> x0 = {0.0, 1.0, 2.0, 7.0, kNan, 4.0, 3.0, 0.0};
+    const auto count_of = [](double h) {
+        if (std::isnan(h) || h < 0.0) return 1.0;  // missing hash: its own count
+        return h == 10.0 ? 5.0 : h == 20.0 ? 2.0 : 0.0;
+    };
+    const size_t n = hashes.size();
+    std::vector<double> X(n * 3), expected_X(n * 3);
+    for (size_t i = 0; i < n; i++) {
+        X[i * 3 + 0] = expected_X[i * 3 + 0] = x0[i];
+        X[i * 3 + 1] = expected_X[i * 3 + 1] = hashes[i];
+        X[i * 3 + 2] = 1e9;  // ignored: lignum fills the freq column
+        expected_X[i * 3 + 2] = count_of(hashes[i]);
+    }
+    for (const bool oblivious : {false, true}) {
+        const lignum::ir::Forest f = freq_forest(oblivious);
+        lignum::ir::Forest plain = f;  // the same trees reading a precomputed count column
+        plain.freq_columns.clear();
+        std::vector<double> want(n);
+        lignum::build_model(plain, false).predict_raw(expected_X.data(), n, 3, want.data(), 1);
+
+        const auto knode = lignum::build_model(f, false);
+        const auto binned = lignum::build_model(f, true);
+        ASSERT_EQ(binned.freq_columns.size(), 1U);
+        std::vector<double> got(n);
+        knode.predict_raw(X.data(), n, 3, got.data(), 1);
+        for (size_t i = 0; i < n; i++) ASSERT_EQ(std::bit_cast<uint64_t>(want[i]), std::bit_cast<uint64_t>(got[i])) << i;
+        binned.predict_raw(X.data(), n, 3, got.data(), 2);
+        for (size_t i = 0; i < n; i++) ASSERT_EQ(std::bit_cast<uint64_t>(want[i]), std::bit_cast<uint64_t>(got[i])) << i;
+        RowMajorColumnSource col_src;
+        col_src.X = X.data();
+        col_src.n_features = 3;
+        lignum::predict_columns(binned, col_src, n, 3, got.data(), true, 1, lignum::Strategy::Serial);
+        for (size_t i = 0; i < n; i++) ASSERT_EQ(std::bit_cast<uint64_t>(want[i]), std::bit_cast<uint64_t>(got[i])) << i;
+        std::vector<double> from(n, 0.0);
+        binned.predict_raw_from(X.data(), n, 3, from.data(), 1);
+        std::vector<double> want_from(n, 0.0);
+        lignum::build_model(plain, true).predict_raw_from(expected_X.data(), n, 3, want_from.data(), 1);
+        for (size_t i = 0; i < n; i++) ASSERT_EQ(std::bit_cast<uint64_t>(want_from[i]), std::bit_cast<uint64_t>(from[i])) << i;
+
+        if (!oblivious) {  // symmetric_only models are not saved
+            const auto path = (std::filesystem::temp_directory_path() / "lignum_freq_io.bin").string();
+            for (const auto* m : {&knode, &binned}) {
+                m->save(path);
+                const auto loaded = lignum::load(path, "auto", true);
+                ASSERT_EQ(loaded.freq_columns.size(), 1U);
+                EXPECT_EQ(loaded.freq_columns[0].column, 2U);
+                EXPECT_EQ(loaded.freq_columns[0].table, 0U);
+                loaded.predict_raw(X.data(), n, 3, got.data(), 1);
+                for (size_t i = 0; i < n; i++) ASSERT_EQ(std::bit_cast<uint64_t>(want[i]), std::bit_cast<uint64_t>(got[i])) << i;
+                std::ifstream in(path, std::ios::binary);
+                char header[8] = {};
+                in.read(header, 8);
+                EXPECT_EQ(static_cast<int>(header[7]), 11);  // format 0.11 only for freq columns
+            }
+            std::filesystem::remove(path);
+        }
+    }
+
+    // Invalid freq columns are rejected.
+    auto bad = freq_forest(false);
+    bad.freq_columns[0].column = 3;
+    EXPECT_THROW(lignum::build_model(bad), std::invalid_argument);
+    bad = freq_forest(false);
+    bad.freq_columns[0].table = 1;
+    EXPECT_THROW(lignum::build_model(bad), std::invalid_argument);
+    bad = freq_forest(false);
+    bad.freq_columns[0].column = 1;  // the table's own hash column
+    EXPECT_THROW(lignum::build_model(bad), std::invalid_argument);
+    bad = freq_forest(false);
+    bad.freq_columns.push_back(lignum::FreqColumn{2, 0});  // twice
+    EXPECT_THROW(lignum::build_model(bad), std::invalid_argument);
+    bad = freq_forest(false);
+    bad.ctr_tables[0].columns = {1, 0};
+    EXPECT_THROW(lignum::build_model(bad), std::invalid_argument);
+}
+
+TEST(Oblique, ModelsWithoutFreqColumnsKeepFormat010) {
+    lignum::ir::Forest f = freq_forest(false);
+    f.freq_columns.clear();
+    const auto path = (std::filesystem::temp_directory_path() / "lignum_nofreq_io.bin").string();
+    lignum::build_model(f, true).save(path);
+    std::ifstream in(path, std::ios::binary);
+    char header[8] = {};
+    in.read(header, 8);
+    EXPECT_EQ(static_cast<int>(header[7]), 10);
+    in.close();
+    std::filesystem::remove(path);
+}

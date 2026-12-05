@@ -64,6 +64,8 @@ namespace lignum {
             std::vector<uint8_t> quantizer_constant;           // n_features entries (1: constant column)
             std::vector<std::vector<double>> quantizer_knots;  // optional per-feature quantile knots (2..257 doubles; empty = affine)
             std::vector<CtrTable> ctr_tables;                  // optional native online ordered CTR tables
+            std::vector<FreqColumn> freq_columns;              // optional derived columns (miter FREQ): each fills
+                                                               // its column from a one-column CTR table
             std::vector<std::string> feature_names;            // optional
             // Optional categories of training (miter): `features` are the categorical input columns
             // and list k holds the categories of features[k] as text, a category's position being

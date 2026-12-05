@@ -51,6 +51,7 @@ namespace lignum {
             char magic[6] = {'L', 'I', 'G', 'N', 'U', 'M'}; 
             uint8_t version_major = 0;
             uint8_t version_minor = 10;  // 0.10: ExtensionHeader (miter); 0.8 and 0.9 are read too
+                                         // 0.11 (written only for models with freq columns): freq columns
 
             uint8_t os_id = LIGNUM_OS_ID;
             uint8_t arch_id = LIGNUM_ARCH_ID;
@@ -72,8 +73,10 @@ namespace lignum {
 
         // Follows the FileHeader: who wrote the file, the model's feature names, which follow it as
         // n_names x (uint32 length, UTF-8 bytes), then the objective's name (UTF-8), then (format
-        // 0.9) the categories of training (write_categories), all together padded to 64 bytes.
-        // Format 0.8 had no categories: categories_bytes was padding, so it reads as 0.
+        // 0.9) the categories of training (write_categories), then (format 0.11) the freq columns
+        // (FreqColumn each), all together padded to 64 bytes.
+        // Format 0.8 had no categories: categories_bytes was padding, so it reads as 0; formats before
+        // 0.11 have no freq columns (freq_columns_bytes was padding, written as 0).
         struct alignas(64) InfoHeader {
             char writer[24] = {};      // lignum version that wrote the file, NUL-padded
             uint64_t names_bytes = 0;
@@ -82,7 +85,8 @@ namespace lignum {
             uint8_t padding0[3] = {0};
             uint32_t objective_bytes = 0;
             uint32_t categories_bytes = 0;
-            uint8_t padding[16] = {0};
+            uint32_t freq_columns_bytes = 0;
+            uint8_t padding[12] = {0};
         };
         static_assert(sizeof(InfoHeader) == 64, "InfoHeader must stay 64 bytes");
 
@@ -272,13 +276,18 @@ namespace lignum {
             if (categories.size() > UINT32_MAX) throw std::length_error("The model's categories are too large for the binary format.");
             info.categories_bytes = static_cast<uint32_t>(categories.size());
             names += categories;
+            if (model.freq_columns.size() > UINT32_MAX / sizeof(FreqColumn)) {
+                throw std::length_error("The model has too many freq columns for the binary format.");
+            }
+            info.freq_columns_bytes = static_cast<uint32_t>(model.freq_columns.size() * sizeof(FreqColumn));
+            names.append(reinterpret_cast<const char*>(model.freq_columns.data()), info.freq_columns_bytes);
             out.write(reinterpret_cast<const char*>(&info), sizeof(info));
             padded_write(out, names.data(), names.size());
         }
 
         // Reads the InfoHeader, the names and the categories into `model`; returns the offset of the
         // first section.
-        size_t read_info(const char* data, size_t size, uint32_t n_features, Model& model) {
+        size_t read_info(const char* data, size_t size, uint32_t n_features, bool has_freq, Model& model) {
             const size_t start = 64 + sizeof(InfoHeader);
             if (size < start) throw std::runtime_error("Binary file is truncated or corrupted.");
             InfoHeader info;
@@ -286,6 +295,11 @@ namespace lignum {
             if (info.source > model_source::Miter || info.names_bytes > size - start ||
                 info.objective_bytes > size - start - info.names_bytes || info.n_names > info.names_bytes / sizeof(uint32_t) ||
                 info.categories_bytes > size - start - info.names_bytes - info.objective_bytes) {
+                throw std::runtime_error("Binary file is truncated or corrupted.");
+            }
+            const uint32_t freq_bytes = has_freq ? info.freq_columns_bytes : 0;
+            if (freq_bytes % sizeof(FreqColumn) != 0 ||
+                freq_bytes > size - start - info.names_bytes - info.objective_bytes - info.categories_bytes) {
                 throw std::runtime_error("Binary file is truncated or corrupted.");
             }
             const char* p = data + start;
@@ -305,7 +319,11 @@ namespace lignum {
             if (p != end) throw std::runtime_error("Binary file is truncated or corrupted.");
             model.objective.assign(end, info.objective_bytes);
             model.categories = read_categories(end + info.objective_bytes, info.categories_bytes, n_features);
-            return start + align(info.names_bytes + info.objective_bytes + info.categories_bytes);
+            model.freq_columns.resize(freq_bytes / sizeof(FreqColumn));
+            if (freq_bytes > 0) {
+                std::memcpy(model.freq_columns.data(), end + info.objective_bytes + info.categories_bytes, freq_bytes);
+            }
+            return start + align(info.names_bytes + info.objective_bytes + info.categories_bytes + freq_bytes);
         }
 
         std::string unique_temp_suffix() {
@@ -406,6 +424,7 @@ namespace lignum {
             if (!out) throw std::runtime_error("Can't save the file.");
 
             FileHeader header;
+            if (!freq_columns.empty()) header.version_minor = 11;  // older readers refuse the file
             if (oblivious) {
                 header.flags = header_flags::Oblivious;
                 header.n_outputs = static_cast<uint16_t>(n_outputs);
@@ -518,22 +537,25 @@ namespace lignum {
         constexpr uint8_t kKnownFlags = header_flags::Float32 | header_flags::SpecialTrees | header_flags::Binned | header_flags::Oblivious;
         if (header.flags & ~kKnownFlags) throw std::runtime_error("Binary file is truncated or corrupted.");
         const bool is_oblivious = (header.flags & header_flags::Oblivious) != 0;
-        // 0.9 adds the categories of training in what was padding in 0.8, 0.10 adds ExtensionHeader.
-        if (header.version_major != 0 || header.version_minor < 8 || header.version_minor > 10) {
+        // 0.9 adds the categories of training in what was padding in 0.8, 0.10 adds ExtensionHeader,
+        // 0.11 freq columns (in what was padding of the InfoHeader).
+        if (header.version_major != 0 || header.version_minor < 8 || header.version_minor > 11) {
             throw std::runtime_error("Unsupported lignum binary format version " + std::to_string(header.version_major) + "." +
-                                     std::to_string(header.version_minor) + " (this lignum reads 0.8 to 0.10); save the model again " +
+                                     std::to_string(header.version_minor) + " (this lignum reads 0.8 to 0.11); save the model again " +
                                      "from its LightGBM, XGBoost, CatBoost or miter file.");
         }
         const bool has_extension = header.version_minor >= 10;
+        const bool has_freq = header.version_minor >= 11;
 
-        Model info;  // source, feature names, objective, categories and writer
-        const size_t base = read_info(binary_data->data, binary_data->size, header.n_features, info);
+        Model info;  // source, feature names, objective, categories, freq columns and writer
+        const size_t base = read_info(binary_data->data, binary_data->size, header.n_features, has_freq, info);
         auto adopt_info = [&](Model& model) {
             model.source = info.source;
             model.feature_names = std::move(info.feature_names);
             model.objective = std::move(info.objective);
             model.written_by = std::move(info.written_by);
             model.categories = std::move(info.categories);
+            model.freq_columns = std::move(info.freq_columns);
             if (!model.feature_names.empty() && model.feature_names.size() < model.n_features) {
                 throw std::runtime_error("Binary file is truncated or corrupted.");
             }

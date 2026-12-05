@@ -377,9 +377,28 @@ namespace lignum {
 
     } // namespace
 
+    void validate_freq_columns(const Model& model) {
+        if (model.freq_columns.empty()) return;
+        std::vector<uint8_t> used(model.n_features, 0);
+        for (size_t t = 0; t < model.n_ctr_tables; t++) {
+            const CtrTableHeader& h = model.ctr_tables[t];
+            for (uint8_t c = 0; c < h.n_cols && c < 3; c++) {
+                if (h.columns[c] < model.n_features) used[h.columns[c]] = 1;
+            }
+        }
+        for (const FreqColumn& fc : model.freq_columns) {
+            if (fc.column >= model.n_features) fail("freq column out of range");
+            if (fc.table >= model.n_ctr_tables) fail("freq column table out of range");
+            if (model.ctr_tables[fc.table].n_cols != 1) fail("freq column table must read one column");
+            if (used[fc.column]) fail("freq column is a hash column or repeated");
+            used[fc.column] = 1;
+        }
+    }
+
     void validate_model(const Model& model) {
         validate_knodes(model);
         if (model.binned) validate_binned(model, *model.binned);
+        validate_freq_columns(model);
     }
 
     std::vector<std::string> model_feature_names(std::vector<std::string> names, uint32_t n_features, uint8_t source) {
