@@ -1980,11 +1980,13 @@ namespace lignum {
             // Direction of the row at split `n`: 0 left, 1 right, 2 both (absent code, w = P(left)).
             int dir(const FracNode& n, double& w) const {
                 const auto kind = static_cast<ir::Node::Kind>(n.kind);
-                const double x = row[n.feature];
                 switch (kind) {
-                    case ir::Node::Kind::Numeric:
+                    case ir::Node::Kind::Numeric: {
+                        const double x = row[n.feature];
                         return std::isnan(x) ? n.default_right : static_cast<int>(x >= n.value);
+                    }
                     case ir::Node::Kind::Categorical: {
+                        const double x = row[n.feature];  // (a Ctr split's feature is a table index)
                         // LightGBM semantics (as cat_dir): valid iff -1 < x < 2^31; NaN goes right.
                         if (std::isnan(x)) return 1;
                         const bool valid = x > -1.0 && x < 2147483648.0;

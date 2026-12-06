@@ -32,6 +32,8 @@ namespace {
 constexpr double kNan = std::numeric_limits<double>::quiet_NaN();
 // Columns: 0..4 numeric (oblique inputs), 5 and 6 categorical codes, 7 the hash column of a CTR.
 constexpr uint32_t kFeatures = 8;
+// More CTR tables than columns: a Ctr split's feature (a table index) is not a column.
+constexpr uint32_t kCtrTables = 12;
 
 lignum::ir::CtrTable ctr_table(uint32_t col, float default_value, const std::vector<std::pair<uint32_t, float>>& entries) {
     lignum::ir::CtrTable t;
@@ -86,7 +88,7 @@ lignum::ir::Node random_split(std::mt19937_64& rng) {
         n.oblique.threshold = static_cast<int32_t>(rng() % 200000) - 100000;
     } else {
         n.kind = lignum::ir::Node::Kind::Ctr;
-        n.feature = 0;
+        n.feature = static_cast<uint32_t>(rng() % kCtrTables);  // a table index, may exceed the columns
         n.value = static_cast<double>(static_cast<float>(0.2 + 0.1 * static_cast<double>(rng() % 6)));
     }
     return n;
@@ -115,7 +117,10 @@ lignum::ir::Forest base_forest(const Spec& s) {
     f.quantizers.assign(kFeatures, lignum::FeatureQuantizer{-4.0, 5000.0});
     f.quantizer_constant.assign(kFeatures, 0);
     f.quantizer_knots.resize(kFeatures);
-    f.ctr_tables.push_back(ctr_table(7, 0.35f, {{1U, 0.8f}, {2U, 0.1f}, {3U, 0.55f}}));
+    for (uint32_t i = 0; i < kCtrTables; i++) {
+        const float d = 0.05f * static_cast<float>(i);
+        f.ctr_tables.push_back(ctr_table(7, 0.35f + d, {{1U, 0.8f - d}, {2U, 0.1f + d}, {3U, 0.55f}}));
+    }
     return f;
 }
 
