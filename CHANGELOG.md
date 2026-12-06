@@ -4,6 +4,16 @@ All notable changes to lignum (`pip install pylignum`). The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/) (before 1.0, minor versions may change the API).
 
+## [Unreleased]
+
+### Added
+
+- **Absent categorical codes (experimental, miter's `MITER_EXP_CATROUTE`)**: `ir::Node::absent` and
+  `ir::Node::absent_left` on a categorical split of a miter forest. A row with an absent code gets
+  the mixture `w * left + (1 - w) * right` of both subtrees (ARCHITECTURE.md, "Absent categories"),
+  on every prediction path; other rows are unchanged bit for bit. Such a model cannot be saved yet
+  (`std::logic_error`).
+
 ## [0.6.0] — 2026-12-04
 
 ### Added

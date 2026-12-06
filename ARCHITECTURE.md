@@ -73,6 +73,18 @@ miter training library uses it directly (supports binary, regression, and multic
   Every other case (mixed forms, `binned = false`, depth above 10, code limits of the decision
   tables) expands the oblivious trees into complete trees first, so predictions never depend on
   the form. `build_model(ir::Forest&&)` frees each tree's IR leaves once they are copied.
+- **Absent categories** (experimental; miter's `MITER_EXP_CATROUTE`, src/fractional.*): a
+  categorical split may carry `ir::Node::absent`, the codes it never saw in training, and
+  `absent_left` in [0, 1]. A row with such a code goes down both children and gets
+  `w * value(left) + (1 - w) * value(right)` (w = `absent_left`), by exactly this recursion, the
+  terms rounded one by one (miter's evaluator runs the same one, so both agree bit for bit).
+  `build_model` keeps the routes in `Model::fractional` (a plain copy of the trees, plus the absent
+  codes per column); every kernel (interpreter, binned, symmetric, compiled, columns,
+  `predict_raw_from`) first predicts all rows as before, then the rows holding an absent code at
+  some split are walked again with the recursion, then the transform runs. Rows without one are
+  bit for bit unchanged. Only miter forests with an Identity, Sigmoid, Softmax, Exp or Log1pExp
+  transform take routes (`std::invalid_argument` otherwise). The binary format has no routes yet:
+  `save` throws `std::logic_error` for such a model.
 - **Inputs of miter models with categorical features**: the kernels read miter's encoding: a
   categorical column holds the category's code in training (0..K-1, OTHER = K, MISSING = K + 1), and
   with CTR tables one more column per categorical feature, after the inputs and in feature order,

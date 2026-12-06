@@ -164,6 +164,7 @@ namespace lignum {
     struct BinnedForest;    // binned representation (src/binned.hpp)
     struct CompiledForest;  // experimental compiled trees (src/compiled.hpp)
     struct ObliviousForest; // CatBoost symmetric trees (src/catboost.hpp)
+    struct FractionalForest; // miter routes of absent categorical codes (src/fractional.hpp)
 
     class Data {
         public:
@@ -252,6 +253,11 @@ namespace lignum {
             // No KNodes (k_nodes and tree_offsets are null, n_offsets counts the trees), so
             // save() and the compiled mode throw std::logic_error.
             bool symmetric_only = false;
+            // miter models with routes of absent categorical codes (ir::Node::absent): every
+            // prediction runs the kernels above, then rows with an absent code on a tree's path are
+            // predicted again by this exact (slow) walk. Null for every other model. Not in the
+            // binary format: save() throws std::logic_error for such a model.
+            std::shared_ptr<const FractionalForest> fractional;
 
             Model() = default;
 

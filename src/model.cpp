@@ -3,6 +3,7 @@
 #include "binned.hpp"
 #include "columns.hpp"
 #include "compiled.hpp"
+#include "fractional.hpp"
 #include "catboost.hpp"
 #include "ir.hpp"
 
@@ -1964,6 +1965,172 @@ namespace lignum {
                 }
         };
 
+
+        // ---- miter's routes of absent categorical codes (src/fractional.hpp) ----
+
+        struct FracWalk {
+            const Model& m;
+            const FractionalForest& ff;
+            const double* row;
+
+            bool in_codes(uint32_t begin, uint32_t end, uint32_t c) const {
+                return std::binary_search(ff.codes.begin() + begin, ff.codes.begin() + end, c);
+            }
+
+            // Direction of the row at split `n`: 0 left, 1 right, 2 both (absent code, w = P(left)).
+            int dir(const FracNode& n, double& w) const {
+                const auto kind = static_cast<ir::Node::Kind>(n.kind);
+                const double x = row[n.feature];
+                switch (kind) {
+                    case ir::Node::Kind::Numeric:
+                        return std::isnan(x) ? n.default_right : static_cast<int>(x >= n.value);
+                    case ir::Node::Kind::Categorical: {
+                        // LightGBM semantics (as cat_dir): valid iff -1 < x < 2^31; NaN goes right.
+                        if (std::isnan(x)) return 1;
+                        const bool valid = x > -1.0 && x < 2147483648.0;
+                        if (!valid) return 1;
+                        const auto c = static_cast<uint32_t>(x);
+                        if (in_codes(n.absent_begin, n.absent_end, c)) {
+                            w = n.absent_left;
+                            return 2;
+                        }
+                        return in_codes(n.set_begin, n.set_end, c) ? 0 : 1;
+                    }
+                    case ir::Node::Kind::Oblique: {
+                        const ObliqueSplit& o = n.oblique;
+                        const double x0 = row[o.features[0]], x1 = row[o.features[1]], x2 = row[o.features[2]];
+                        if (std::isnan(x0) || std::isnan(x1) || std::isnan(x2)) return n.default_right;
+                        const int32_t c0 = static_cast<int32_t>(q16_code(m.quantizers, m.quantizer_constant, m.quantizer_knots, m.quantizer_knot_offsets, o.features[0], x0)) - 32768;
+                        const int32_t c1 = static_cast<int32_t>(q16_code(m.quantizers, m.quantizer_constant, m.quantizer_knots, m.quantizer_knot_offsets, o.features[1], x1)) - 32768;
+                        const int32_t c2 = static_cast<int32_t>(q16_code(m.quantizers, m.quantizer_constant, m.quantizer_knots, m.quantizer_knot_offsets, o.features[2], x2)) - 32768;
+                        const int32_t p = static_cast<int32_t>(o.weights[0]) * c0 + static_cast<int32_t>(o.weights[1]) * c1 +
+                                          static_cast<int32_t>(o.weights[2]) * c2;
+                        return static_cast<int>(p >= o.threshold);
+                    }
+                    case ir::Node::Kind::Ctr: {
+                        const float val = lookup_ctr(m.ctr_tables, m.ctr_keys, m.ctr_slots, m.ctr_values, n.feature, row);
+                        return static_cast<int>(static_cast<double>(val) >= n.value);
+                    }
+                    default:
+                        return 0;
+                }
+            }
+
+            // The recursion of src/fractional.hpp; value k of `width` per leaf.
+            double full(const FracTree& t, uint32_t i, size_t k) const {
+                const FracNode& n = ff.nodes[t.node_offset + i];
+                if (static_cast<ir::Node::Kind>(n.kind) == ir::Node::Kind::Leaf) return ff.leaves[n.leaf + k];
+                double w = 0.0;
+                const int d = dir(n, w);
+                if (d == 2) {
+                    const double a = full(t, n.left, k);
+                    const double b = full(t, n.right, k);
+                    return w * a + (1.0 - w) * b;
+                }
+                return full(t, d == 0 ? n.left : n.right, k);
+            }
+
+            double levels(const FracTree& t, uint32_t level, size_t leaf, size_t k) const {
+                if (level == t.n_nodes) return ff.leaves[t.leaf_offset + leaf * t.width + k];
+                double w = 0.0;
+                const int d = dir(ff.nodes[t.node_offset + level], w);
+                if (d == 2) {
+                    const double a = levels(t, level + 1, leaf << 1, k);
+                    const double b = levels(t, level + 1, (leaf << 1) | 1, k);
+                    return w * a + (1.0 - w) * b;
+                }
+                return levels(t, level + 1, (leaf << 1) | static_cast<size_t>(d), k);
+            }
+
+            // Raw scores of the row into dst (n_outputs values): the start values, then every tree
+            // in model order, each output summing its trees in order (as the kernels do).
+            void raw(double* dst) const {
+                for (const FracTree& t : ff.trees) {
+                    if (t.width > 1) {
+                        for (size_t k = 0; k < t.width; k++) dst[k] += t.oblivious ? levels(t, 0, 0, k) : full(t, 0, k);
+                    } else {
+                        dst[t.output] += t.oblivious ? levels(t, 0, 0, 0) : full(t, 0, 0);
+                    }
+                }
+            }
+        };
+
+        // Whether the row holds a code absent at some split of its column.
+        bool frac_exposed(const FractionalForest& ff, const double* row) {
+            for (size_t j = 0; j < ff.exposure_columns.size(); j++) {
+                const double x = row[ff.exposure_columns[j]];
+                if (!(x > -1.0 && x < 2147483648.0)) continue;
+                const auto c = static_cast<uint32_t>(x);
+                if (std::binary_search(ff.exposure[j].begin(), ff.exposure[j].end(), c)) return true;
+            }
+            return false;
+        }
+
+        void run_binned_any(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
+                            int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out,
+                            const ColumnSource* columns);
+        void run_any(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
+                     int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out);
+
+        // A model with routes: the kernels give every row's raw scores, the rows with an absent
+        // code (only those can differ) are walked again exactly, then the transform. X (row-major,
+        // n_columns per row) or `columns`.
+        void predict_fractional(const Model& model, const double* X, const ColumnSource* columns, size_t n_samples,
+                                size_t n_columns, double* out, int n_jobs, Strategy strategy, bool raw_score,
+                                bool margins_from_out, bool binned) {
+            const FractionalForest& ff = *model.fractional;
+            const size_t K = model.n_outputs;
+            // Exposed rows, found column by column for a ColumnSource.
+            std::vector<uint8_t> exposed(n_samples, 0);
+            if (columns != nullptr) {
+                constexpr size_t kChunk = 4096;
+                std::vector<double> buf(kChunk);
+                for (size_t j = 0; j < ff.exposure_columns.size(); j++) {
+                    const auto& codes = ff.exposure[j];
+                    for (size_t b = 0; b < n_samples; b += kChunk) {
+                        const size_t cnt = std::min(kChunk, n_samples - b);
+                        columns->read(ff.exposure_columns[j], b, cnt, buf.data());
+                        for (size_t r = 0; r < cnt; r++) {
+                            const double x = buf[r];
+                            if (x > -1.0 && x < 2147483648.0 &&
+                                std::binary_search(codes.begin(), codes.end(), static_cast<uint32_t>(x))) {
+                                exposed[b + r] = 1;
+                            }
+                        }
+                    }
+                }
+            } else {
+                for (size_t i = 0; i < n_samples; i++) exposed[i] = frac_exposed(ff, X + i * n_columns) ? 1 : 0;
+            }
+            std::vector<size_t> rows;
+            for (size_t i = 0; i < n_samples; i++) {
+                if (exposed[i]) rows.push_back(i);
+            }
+            std::vector<double> start;
+            if (margins_from_out) {
+                start.resize(rows.size() * K);
+                for (size_t r = 0; r < rows.size(); r++) std::copy_n(out + rows[r] * K, K, start.data() + r * K);
+            }
+            if (binned) run_binned_any(model, X, n_samples, n_columns, out, n_jobs, strategy, true, margins_from_out, columns);
+            else        run_any(model, X, n_samples, n_columns, out, n_jobs, strategy, true, margins_from_out);
+            std::vector<double> row(columns != nullptr ? n_columns : 0);
+            for (size_t r = 0; r < rows.size(); r++) {
+                const size_t i = rows[r];
+                if (columns != nullptr) {
+                    for (size_t c = 0; c < n_columns; c++) columns->read(c, i, 1, row.data() + c);
+                }
+                const double* x = (columns != nullptr) ? row.data() : X + i * n_columns;
+                double* dst = out + i * K;
+                if (margins_from_out) std::copy_n(start.data() + r * K, K, dst);
+                else                  std::copy_n(ff.base_scores.data(), K, dst);
+                FracWalk{model, ff, x}.raw(dst);
+            }
+            if (!raw_score) {
+                if (K > 1) finish_rows<double, true>(model, false, 0, n_samples, out);
+                else       finish_rows<double, false>(model, false, 0, n_samples, out);
+            }
+        }
+
         template <typename Acc, bool Mixed, bool Multi>
         void run_binned(const Model& model, const double* X, size_t n_samples, size_t n_features, double* out,
                         int n_jobs, Strategy strategy, bool raw_score, bool margins_from_out, const ColumnSource* columns) {
@@ -2045,6 +2212,13 @@ namespace lignum {
             }
             if (n_samples == 0) return;
 
+            if (model.fractional) {
+                const bool use_binned = model.binned && (n_samples >= kMinRowsForBinned || model.symmetric_only);
+                predict_fractional(model, X, nullptr, n_samples, n_features, out, n_jobs, strategy, raw_score,
+                                   margins_from_out, use_binned);
+                return;
+            }
+
             if (model.oblivious) {
                 predict_oblivious(*model.oblivious, X, n_samples, n_features, out, resolve_threads(n_jobs), strategy,
                                   model.transform, model.sigmoid, raw_score);
@@ -2067,6 +2241,11 @@ namespace lignum {
                                             std::to_string(model.n_features) + ".");
             }
             if (n_rows == 0) return;
+            if (model.fractional) {
+                predict_fractional(model, nullptr, &source, n_rows, n_columns, out, n_jobs, strategy, raw_score,
+                                   margins_from_out, true);
+                return;
+            }
             run_binned_any(model, nullptr, n_rows, n_columns, out, n_jobs, strategy, raw_score, margins_from_out, &source);
         }
 

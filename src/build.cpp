@@ -3,6 +3,7 @@
 #include "binned.hpp"
 #include "builder.hpp"
 #include "categories.hpp"
+#include "fractional.hpp"
 #include "ir.hpp"
 #include "validate.hpp"
 
@@ -338,6 +339,8 @@ namespace lignum {
         }
         if (any_oblique && forest.quantizers.empty()) invalid("oblique splits need quantizers");
         if (any_oblique) fill_quantizers(info);
+        // miter's routes of absent categorical codes, taken before the leaves can be released.
+        std::shared_ptr<const FractionalForest> fractional = build_fractional(forest);
 
         // Straight into the symmetric kernel under the conditions detect_symmetric_forest puts on
         // the complete trees; build_oblivious_binned checks the rest and may still decline.
@@ -348,7 +351,10 @@ namespace lignum {
             Model model = Builder::build_oblivious(oblivious, info, forest.source, forest.n_features, trees);
             model.categories = categories;
             model.binned = build_oblivious_binned(model, trees);
-            if (model.binned) return model;
+            if (model.binned) {
+                model.fractional = std::move(fractional);
+                return model;
+            }
             if (consumable) {
                 kept_leaves.assign(model.leaf_values, model.leaf_values + model.n_leaves);
                 kept_offsets = std::move(trees.leaf_offsets);
@@ -366,6 +372,7 @@ namespace lignum {
         model.categories = std::move(categories);
         validate_model(model);
         if (binned) model.binned = build_binned(model);
+        model.fractional = std::move(fractional);
         return model;
     }
 

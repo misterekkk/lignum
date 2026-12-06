@@ -391,6 +391,10 @@ namespace lignum {
             throw std::logic_error("A model built from oblivious trees keeps them only in its symmetric kernel and cannot be "
                                    "saved: build it from complete trees (ir::Tree::nodes) to save it.");
         }
+        if (fractional) {
+            throw std::logic_error("The model routes absent categorical codes (miter MITER_EXP_CATROUTE), which the binary "
+                                   "format does not hold yet: predict it in memory.");
+        }
         if (n_outputs == 0 || n_outputs > 65535) throw std::length_error("Number of outputs exceeds binary format limit.");
 
         namespace fs = std::filesystem;

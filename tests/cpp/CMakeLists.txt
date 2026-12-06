@@ -13,10 +13,15 @@ add_executable(lignum_tests
     test_oblique.cpp
     test_vector_leaves.cpp
     test_oblivious_build.cpp
+    test_fractional.cpp
 )
 
 target_link_libraries(lignum_tests PRIVATE lignum GTest::gtest_main)
 target_include_directories(lignum_tests PRIVATE ${PROJECT_SOURCE_DIR}/src)
+# Exact floating-point semantics, as the library (test_fractional.cpp recomputes its sums).
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(lignum_tests PRIVATE -ffp-contract=off)
+endif()
 
 include(GoogleTest)
 # Discovery at test time with a generous timeout: sanitizer builds start slowly.

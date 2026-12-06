@@ -38,6 +38,12 @@ namespace lignum {
             std::vector<double> values;        // Leaf of a vector tree (tree output tree_output::All):
                                                // one value per output; empty otherwise
             std::vector<uint32_t> categories;  // Categorical: the set going left
+            // Categorical (miter, MITER_EXP_CATROUTE): codes the split never saw in training. A row
+            // with one goes down both children, left with probability absent_left, and the tree's
+            // value is the mixture w * left + (1 - w) * right of the two subtrees' values (this exact
+            // recursion; ARCHITECTURE.md "Absent categories"). Empty: every code follows `categories`.
+            std::vector<uint32_t> absent;
+            double absent_left = 0.0;
             ObliqueSplit oblique;              // Oblique
         };
 
