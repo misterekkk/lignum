@@ -204,6 +204,7 @@ namespace lignum {
             const CtrTableHeader& t = tables[table_idx];
             if (t.n_slots == 0) return t.default_value;
             uint64_t h = static_cast<uint64_t>(read_cat_hash(row[t.columns[0]]));
+            if (t.hash_scheme == 1) h = kCtrHashMagic * (kCtrHashMagic * h);  // combine(0, h0)
             for (uint8_t c = 1; c < t.n_cols; c++) {
                 h = kCtrHashMagic * (h + kCtrHashMagic * static_cast<uint64_t>(read_cat_hash(row[t.columns[c]])));
             }
@@ -1166,6 +1167,7 @@ namespace lignum {
                     float val = t.default_value;
                     if (t.n_slots > 0) {
                         uint64_t h = hash_at(s0, r);
+                        if (t.hash_scheme == 1) h = kCtrHashMagic * (kCtrHashMagic * h);  // combine(0, h0)
                         if (t.n_cols > 1) h = kCtrHashMagic * (h + kCtrHashMagic * hash_at(s1, r));
                         if (t.n_cols > 2) h = kCtrHashMagic * (h + kCtrHashMagic * hash_at(s2, r));
                         uint64_t idx = (h ^ (h >> 29U)) & t.mask;

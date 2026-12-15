@@ -110,9 +110,11 @@ uint64_t combine_cat_hash_ref(uint64_t a, uint64_t b) {
 }
 
 lignum::ir::CtrTable make_ctr_table(std::vector<uint32_t> cols, float default_value,
-                                    const std::vector<std::pair<std::vector<uint32_t>, float>>& entries) {
+                                    const std::vector<std::pair<std::vector<uint32_t>, float>>& entries,
+                                    uint8_t hash_scheme = 0) {
     lignum::ir::CtrTable t;
     t.columns = std::move(cols);
+    t.hash_scheme = hash_scheme;
     t.default_value = default_value;
     if (entries.empty()) return t;
     size_t cap = 4;
@@ -122,7 +124,7 @@ lignum::ir::CtrTable make_ctr_table(std::vector<uint32_t> cols, float default_va
     t.slots.assign(cap, 0U);
     t.values.reserve(entries.size());
     for (const auto& [hashes, val] : entries) {
-        uint64_t h = hashes[0];
+        uint64_t h = hash_scheme == 1 ? combine_cat_hash_ref(0, hashes[0]) : hashes[0];
         for (size_t k = 1; k < hashes.size(); k++) h = combine_cat_hash_ref(h, hashes[k]);
         uint64_t idx = (h ^ (h >> 29U)) & t.mask;
         while (t.slots[idx] != 0) idx = (idx + 1U) & t.mask;
@@ -724,6 +726,42 @@ TEST(Oblique, QuantileQuantizerMatchesKNodeBinnedCompiledAndIO) {
     bad.quantizer_knots[0] = {1.0, 1.0};
     EXPECT_THROW(lignum::build_model(bad), std::invalid_argument);
     bad.quantizer_knots[0] = {1.0};
+    EXPECT_THROW(lignum::build_model(bad), std::invalid_argument);
+}
+
+// hash_scheme 1 (CatBoost's chain from combine(0, h0)): a 3-column key is no longer symmetric in its
+// first and third column; scheme 0 (miter's first form) keeps its keys, (a, b, c) == (c, b, a).
+TEST(Oblique, CtrHashSchemeSeparatesMirroredTriples) {
+    for (const uint8_t scheme : {uint8_t{0}, uint8_t{1}}) {
+        lignum::ir::Forest f;
+        f.n_features = 3;
+        f.base_score = 0.0;
+        f.transform = lignum::transform::Identity;
+        f.quantizers.assign(3, lignum::FeatureQuantizer{-5.0, 6000.0});
+        f.quantizer_constant.assign(3, 0);
+        f.ctr_tables.push_back(make_ctr_table({0, 1, 2}, 0.0f, {{{10U, 20U, 30U}, 0.9f}}, scheme));
+        lignum::ir::Tree t;
+        t.nodes = {ctr_split(0, 0.5f, 1, 2), leaf(-1.0), leaf(1.0)};
+        f.trees = {t};
+        for (const bool binned : {false, true}) {
+            const auto m = lignum::build_model(f, binned);
+            EXPECT_EQ(predict_one(m, {10.0, 20.0, 30.0}), 1.0);
+            EXPECT_EQ(predict_one(m, {30.0, 20.0, 10.0}), scheme == 1 ? -1.0 : 1.0) << int(scheme);
+            const auto path =
+                (std::filesystem::temp_directory_path() / "lignum_ctr_scheme.bin").string();
+            m.save(path);
+            const auto loaded = lignum::load(path, "auto", binned);
+            EXPECT_EQ(predict_one(loaded, {30.0, 20.0, 10.0}), scheme == 1 ? -1.0 : 1.0);
+        }
+    }
+    lignum::ir::Forest bad;
+    bad.n_features = 1;
+    bad.quantizers.assign(1, lignum::FeatureQuantizer{-5.0, 6000.0});
+    bad.quantizer_constant.assign(1, 0);
+    bad.ctr_tables.push_back(make_ctr_table({0}, 0.0f, {}, 2));
+    lignum::ir::Tree t;
+    t.nodes = {ctr_split(0, 0.5f, 1, 2), leaf(-1.0), leaf(1.0)};
+    bad.trees = {t};
     EXPECT_THROW(lignum::build_model(bad), std::invalid_argument);
 }
 

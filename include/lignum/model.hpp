@@ -114,10 +114,15 @@ namespace lignum {
     // Native online ordered CTR open-addressed hash table (miter):
     // input columns[0..n_cols-1] hold 32-bit cat hashes stored as doubles; keys are combined via
     // combine_cat_hash and looked up with linear probing on Model::ctr_keys/ctr_slots/ctr_values.
+    // hash_scheme (in what was padding: files written before read as 0): with combine(a, b) =
+    // M (a + M b), 0 chains from h0 (miter's first form: h0, h2 enter a 3-column key
+    // symmetrically, so (a, b, c) and (c, b, a) collide), 1 chains from combine(0, h0) as
+    // CatBoost's CalcHash does.
     struct alignas(8) CtrTableHeader {
         uint32_t columns[3] = {0, 0, 0};
         uint8_t n_cols = 0;               // 1..3
-        uint8_t padding[3] = {0, 0, 0};
+        uint8_t hash_scheme = 0;          // 0 or 1 (above)
+        uint8_t padding[2] = {0, 0};
         float default_value = 0.0f;
         uint32_t mask = 0;                // n_slots - 1 when n_slots > 0
         uint32_t n_slots = 0;             // 0 (empty table) or power of 2 >= 2

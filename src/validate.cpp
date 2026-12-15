@@ -96,6 +96,7 @@ namespace lignum {
             for (size_t i = 0; i < m.n_ctr_tables; i++) {
                 const CtrTableHeader& t = m.ctr_tables[i];
                 if (t.n_cols == 0 || t.n_cols > 3) fail("CTR table projection out of range");
+                if (t.hash_scheme > 1) fail("CTR table hash scheme invalid");
                 for (uint8_t c = 0; c < t.n_cols; c++) {
                     if (t.columns[c] >= m.n_features) fail("CTR table column out of range");
                 }

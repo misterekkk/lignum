@@ -200,6 +200,8 @@ namespace lignum {
 
                 CtrTableHeader hdr{};
                 hdr.n_cols = static_cast<uint8_t>(t.columns.size());
+                if (t.hash_scheme > 1) invalid("CTR table hash_scheme must be 0 or 1");
+                hdr.hash_scheme = t.hash_scheme;
                 for (size_t c = 0; c < t.columns.size(); c++) hdr.columns[c] = t.columns[c];
                 hdr.default_value = t.default_value;
                 hdr.mask = t.mask;

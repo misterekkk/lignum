@@ -20,6 +20,7 @@ namespace lignum {
 
         struct CtrTable {
             std::vector<uint32_t> columns;  // 1..3 input columns carrying 32-bit cat hashes as double
+            uint8_t hash_scheme = 0;        // CtrTableHeader::hash_scheme: 0 chain from h0, 1 from combine(0, h0)
             float default_value = 0.0f;
             uint32_t mask = 0;
             std::vector<uint64_t> keys;     // power-of-2 size (or empty)
